@@ -1020,9 +1020,15 @@ class PromoAuto:
                             if (!visible(el) || el.disabled) return;
                             const label = (el.innerText || el.value || el.getAttribute('aria-label') || el.title || '')
                                 .replace(/\\s+/g, '').toLowerCase();
-                            if (label.includes('오늘그만보기') || label.includes('오늘하루보지않기') ||
-                                label.includes('오늘하루열지않기') || label.includes('오늘은그만보기') ||
-                                label.includes('하루동안보지않기')) {
+                            const todayDismiss = label.includes('오늘그만보기') ||
+                                label.includes('오늘하루보지않기') || label.includes('오늘하루열지않기') ||
+                                label.includes('오늘은그만보기') || label.includes('하루동안보지않기');
+                            const popup = el.closest(
+                                '[role=dialog],[aria-modal=true],#hd_pop,[id*=popup],[class*=popup],' +
+                                '[class*=modal],[class*=layer],[style*=position]'
+                            );
+                            const genericClose = ['닫기','창닫기','close','×','x'].includes(label) && !!popup;
+                            if (todayDismiss || genericClose) {
                                 try { el.click(); } catch (_) {}
                             }
                         });
@@ -1193,7 +1199,7 @@ def launch_with_update_progress():
         def apply():
             if not splash.winfo_exists():
                 return
-            if stage == "download" and total:
+            if stage in ("download", "download_start") and total:
                 bar.stop()
                 bar.configure(mode="determinate", maximum=total, value=received or 0)
                 percent = min(100, int((received or 0) * 100 / total))

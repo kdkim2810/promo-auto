@@ -91,6 +91,20 @@ def _find_write_page(page, board_url):
         page._promo_last_dialog_message = ""
         return message
 
+    def raise_if_rejected(message):
+        if not message:
+            return
+        lowered = message.casefold()
+        if "포인트" not in message and "point" not in lowered and "불가" not in message:
+            return
+        point_match = re.search(r"포인트\s*\((\d+)\).*?글쓰기\s*\(-?(\d+)\)", message, re.S)
+        if point_match:
+            raise RuntimeError(
+                f"린프리 포인트 부족: 현재 {point_match.group(1)}P, 글쓰기 필요 {point_match.group(2)}P. "
+                f"출석은 저장했으며 오늘 재실행 시 60초 대기는 생략합니다."
+            )
+        raise RuntimeError(f"린프리 서버 응답: {message.strip()}")
+
     page.goto(board_url, wait_until="domcontentloaded", timeout=30000)
     page.wait_for_timeout(900)
     expected = urlparse(board_url)
@@ -174,24 +188,12 @@ def _find_write_page(page, board_url):
             target_url = parsed_target._replace(scheme="https", netloc="linfree.net").geturl()
             page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
             page.wait_for_timeout(1200)
-            dialog_message = take_dialog_message()
-            if dialog_message:
-                lowered = dialog_message.casefold()
-                if "포인트" in lowered or "point" in lowered or "불가" in lowered:
-                    raise RuntimeError(f"린프리 서버 응답: {dialog_message.strip()}")
+            raise_if_rejected(take_dialog_message())
             try:
                 page.wait_for_load_state("networkidle", timeout=2500)
             except Exception:
                 pass
-            dialog_message = take_dialog_message()
-            if dialog_message and ("포인트" in dialog_message or "point" in dialog_message.casefold() or "불가" in dialog_message):
-                point_match = re.search(r"포인트\\s*\\((\\d+)\\).*?글쓰기\\s*\\(-?(\\d+)\\)", dialog_message, re.S)
-                if point_match:
-                    raise RuntimeError(
-                        f"린프리 포인트 부족: 현재 {point_match.group(1)}P, 글쓰기 필요 {point_match.group(2)}P. "
-                        f"출석은 저장했으며 오늘 재실행 시 60초 대기는 생략합니다."
-                    )
-                raise RuntimeError(f"린프리 서버 응답: {dialog_message.strip()}")
+            raise_if_rejected(take_dialog_message())
             if has_editor(page):
                 return page
             # This link is authoritative. Do not click or navigate it again
