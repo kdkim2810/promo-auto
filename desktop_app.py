@@ -16,7 +16,7 @@ from datetime import datetime
 from playwright.sync_api import sync_playwright
 import keyring
 from updater import APP_VERSION, check_for_updates
-from posting import BOARD_URLS, PROMO_TITLE, PROMO_BODY, publish_one, PostSubmissionUncertain
+from posting import BOARD_URLS, PROMO_TITLE, PROMO_BODY, publish_one, PostSubmissionUncertain, _linfree_current_points
 
 SITES = [
     ("프리베네", "https://freebene.com/"),
@@ -27,6 +27,7 @@ SITES = [
 ]
 LOGIN_URLS = {
     "프리베네": "https://freebene.com/bbs/login.php",
+    "프리월드": "https://free-world.xyz/index.php?act=dispMemberLoginForm",
     "프리월드": "https://free-world.xyz/index.php?act=dispMemberLoginForm",
     "린프리": "https://linfree.net/bbs/login.php",
     "투데이존": "https://todayzo.net/bbs/login.php",
@@ -117,8 +118,8 @@ class PromoAuto:
 
         ttk.Label(
             root,
-            text="계정 정보는 Windows 자격 증명 관리자에 저장됩니다. 브라우저 로그인 세션은 실행 종료 시 삭제되어 매번 새로 로그인해야 합니다.\n"
-                 "홍보 이미지 선택은 자동 저장됩니다. CAPTCHA·추가 인증은 Edge에서 직접 처리하며, 게시 여부가 불명확하면 중복 방지를 위해 자동 재시도하지 않습니다.",
+            text="계정 정보는 Windows 자격 증명 관리자에 저장됩니다. 새 브라우저 실행 후 각 사이트에 로그인한 다음 게시를 시작하세요.\n"
+                 "홍보 이미지 선택은 자동 저장됩니다. 린프리 포인트 확인은 실제 잔액을 읽고, 상태 초기화는 프로그램 내부 기록만 지웁니다.",
             foreground="#555",
             justify="center"
         ).pack(pady=(2, 12))
@@ -219,6 +220,13 @@ class PromoAuto:
         except Exception as exc:
             messagebox.showerror("이미지 설정 저장 실패", str(exc), parent=self.root)
 
+    def check_linfree_points(self):
+        if not self.browser_ready:
+            messagebox.showinfo("브라우저 필요", "먼저 Edge 브라우저를 열고 린프리에 로그인하세요.")
+            return
+        self.commands.put("check_linfree_points")
+        self.set_status("린프리 실제 포인트 잔액 확인 중...")
+
     def start_posting(self):
         if not self.browser_ready:
             messagebox.showinfo("브라우저 필요", "먼저 Edge 브라우저를 여세요. 사이트 로그인은 브라우저에서 직접 진행하면 됩니다.")
@@ -270,184 +278,6 @@ class PromoAuto:
             if self.stop_event.is_set():
                 return False
         return answer["ok"]
-
-    def uami_greeting_checkpoint(self, page):
-        # The homepage chat lives in an iframe. Prioritize the known main.chat
-        # root inside each frame, then fall back to a chat-labelled container.
-        page.goto("https://uami7.net/", wait_until="domcontentloaded", timeout=45000)
-        self.close_site_popups(page)
-        messages = ("11", "22", "33")
-        finder = r"""() => {
-            const visible = el => {
-                if (!el || !el.getClientRects().length) return false;
-                const s = getComputedStyle(el);
-                return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity || 1) > 0;
-            };
-            const path = el => {
-                const parts = [];
-                let node = el;
-                while (node && node.nodeType === 1 && parts.length < 9) {
-                    if (node.id) { parts.unshift('#' + CSS.escape(node.id)); break; }
-                    let n = 1, sib = node;
-                    while ((sib = sib.previousElementSibling)) if (sib.tagName === node.tagName) n++;
-                    parts.unshift(node.tagName.toLowerCase() + ':nth-of-type(' + n + ')');
-                    node = node.parentElement;
-                }
-                return parts.join(' > ');
-            };
-            const chatRoot = document.querySelector('main.chat') ||
-                document.querySelector('main[class~="chat"]') ||
-                document.querySelector('[class~="chat"]');
-            const candidates = Array.from((chatRoot || document).querySelectorAll(
-                'textarea,input:not([type="hidden"]):not([type="password"]):not([type="submit"]):not([type="button"]),' +
-                '[contenteditable="true"],[role="textbox"],[data-placeholder]'
-            ));
-            for (const el of candidates) {
-                if (!visible(el) || el.disabled || el.readOnly) continue;
-                const rect = el.getBoundingClientRect();
-                // main.chat descendants are authoritative; iframe geometry may differ.
-                if (!chatRoot && (rect.left > innerWidth * 0.58 || rect.width > innerWidth * 0.72)) continue;
-                const hint = ((el.getAttribute('placeholder') || '') + ' ' +
-                    (el.getAttribute('aria-label') || '') + ' ' +
-                    (el.getAttribute('title') || '') + ' ' +
-                    (el.getAttribute('data-placeholder') || '')).toLowerCase();
-                let parent = el.parentElement, container = chatRoot || null;
-                if (!container) for (let depth = 0; parent && depth < 10; depth++, parent = parent.parentElement) {
-                    const meta = ((parent.id || '') + ' ' + (parent.className || '') + ' ' +
-                        (parent.getAttribute('aria-label') || '')).toString().toLowerCase();
-                    if (/(chat|talk|message|messenger|msg|채팅|대화|메시지)/i.test(meta) ||
-                        /(chat|message|채팅|대화|메시지)/i.test(hint)) { container = parent; break; }
-                }
-                if (!container || !visible(container)) continue;
-                const buttons = Array.from(container.querySelectorAll(
-                    'button,a,[role="button"],input[type="button"],input[type="submit"]'
-                ));
-                let send = buttons.find(btn => visible(btn) &&
-                    /(전송|보내기|send|입력|등록)/i.test(
-                        ((btn.innerText || '') + ' ' + (btn.value || '') + ' ' +
-                         (btn.getAttribute('aria-label') || '') + ' ' + (btn.title || '')).trim()
-                    ));
-                if (!send) {
-                    const form = el.closest('form') || container.querySelector('form');
-                    if (form) send = form.querySelector('button[type="submit"],input[type="submit"]');
-                }
-                const history = container.cloneNode(true);
-                history.querySelectorAll('input,textarea,[contenteditable="true"],[role="textbox"]').forEach(node => node.remove());
-                const existingText = history.innerText || '';
-                return {
-                    input: path(el), container: path(container),
-                    send: send && visible(send) ? path(send) : null,
-                    existingText,
-                    hint, tag: el.tagName.toLowerCase()
-                };
-            }
-            return null;
-        }"""
-        # Give delayed iframe/chat bootstrapping a reasonable chance before
-        # reporting a missing input. Keep the browser on the homepage.
-        chat_ready = False
-        chat_deadline = time.monotonic() + 45
-        while time.monotonic() < chat_deadline and not self.stop_event.is_set():
-            for frame in page.frames:
-                try:
-                    if frame.locator("main.chat").count() or frame.locator("main[class~='chat']").count():
-                        found = frame.evaluate(finder)
-                        if found:
-                            chat_ready = True
-                            break
-                except Exception:
-                    pass
-            if chat_ready:
-                break
-            page.wait_for_timeout(1000)
-        if not chat_ready:
-            frame_info = []
-            for frame in page.frames:
-                try:
-                    frame_info.append({
-                        "url": frame.url,
-                        "chat": frame.locator("main.chat, main[class~='chat']").count(),
-                        "text_inputs": frame.locator(
-                            "textarea,input:not([type='hidden']):not([type='password']):not([type='submit']):not([type='button']),[contenteditable='true'],[role='textbox']"
-                        ).count(),
-                        "visible_inputs": frame.locator(
-                            "textarea:visible,input:visible:not([type='hidden']):not([type='password']):not([type='submit']):not([type='button']),[contenteditable='true']:visible,[role='textbox']:visible"
-                        ).count()
-                    })
-                except Exception:
-                    pass
-            self.write_log("UAMI7_CHAT_DIAGNOSTIC | " + json.dumps(frame_info, ensure_ascii=False))
-        for index, message in enumerate(messages, 1):
-            if self.stop_event.is_set():
-                raise RuntimeError("UAMI7 채팅 단계가 사용자 요청으로 취소되었습니다.")
-            target = None
-            target_frame = None
-            for frame in page.frames:
-                try:
-                    # The observed UAMI structure is main.chat inside an iframe.
-                    # Search that root first; only then use the legacy heuristic.
-                    roots = frame.locator("main.chat")
-                    if roots.count():
-                        found = frame.evaluate(finder)
-                        if found:
-                            target, target_frame = found, frame
-                            break
-                    found = frame.evaluate(finder)
-                    if found:
-                        target, target_frame = found, frame
-                        break
-                except Exception:
-                    continue
-            if not target:
-                raise RuntimeError(
-                    "UAMI7: 좌측 채팅 입력란을 찾지 못했습니다. 채팅창이 로드되지 않았거나 로그인 상태가 아닙니다."
-                )
-            field = target_frame.locator(target["input"]).first
-            if not field.count() or not field.is_visible() or not field.is_editable():
-                raise RuntimeError("UAMI7: 좌측 채팅 입력란은 찾았지만 입력할 수 없는 상태입니다.")
-            before_count = (target.get("existingText") or "").count(message)
-            field.fill(message, timeout=5000)
-            if target.get("send"):
-                send = target_frame.locator(target["send"]).first
-                if not send.count() or not send.is_visible() or not send.is_enabled():
-                    raise RuntimeError("UAMI7: 채팅 전송 버튼이 비활성 상태입니다.")
-                send.click(timeout=5000)
-            else:
-                field.press("Enter", timeout=5000)
-
-            # Wait for the chat widget to render the sent message. Never assume
-            # that filling the textbox means the message was actually delivered.
-            delivered = False
-            deadline = time.monotonic() + 18
-            while time.monotonic() < deadline:
-                if self.stop_event.is_set():
-                    raise RuntimeError("UAMI7 채팅 전송이 사용자 요청으로 취소되었습니다.")
-                try:
-                    for current_frame in page.frames:
-                        try:
-                            root = current_frame.locator("main.chat")
-                            if root.count() and message in root.first.inner_text(timeout=1200):
-                                delivered = True
-                                target_frame = current_frame
-                                break
-                        except Exception:
-                            continue
-                    if delivered:
-                        break
-                except Exception:
-                    pass
-                page.wait_for_timeout(500)
-            if not delivered:
-                raise RuntimeError(
-                    f"UAMI7: 채팅 {index}/3회 전송 후 화면 반영을 확인하지 못했습니다. 게시판으로 이동하지 않습니다."
-                )
-            self.write_log(f"UAMI7: 채팅 메시지 {index}/3 ({message}) 화면 반영 확인")
-            try:
-                page.wait_for_load_state("networkidle", timeout=5000)
-            except Exception:
-                pass
-            page.wait_for_timeout(1800)
-        self.write_log("UAMI7: 좌측 채팅 인사 3회 전송 및 화면 반영 확인 완료")
 
     def login_checkpoint(self, site, url):
         event = threading.Event()
@@ -889,28 +719,6 @@ class PromoAuto:
         except Exception as exc:
             return f"자동 로그인 실패: {str(exc)[:160]}"
 
-    def inspect_login_state(self, page, name, url):
-        try:
-            page.wait_for_timeout(1000)
-            title = page.title().strip()[:100]
-            controls = self._login_controls(page)
-            if controls.get("logout"):
-                result = "로그인 확인됨"
-            elif controls.get("login"):
-                result = "로그아웃 상태(로그인 필요)"
-            else:
-                result = "판별 불가(페이지 표시 확인 필요)"
-            access_detail = self.row_details.get(name, "접속 상태 미확인")
-            self.set_row(name, f"{access_detail} | {result}")
-            self.set_status(f"{name}: {result}")
-            self.write_log(f"{name} | LOGIN_CHECK | {result} | title={title}")
-            return result
-        except Exception as exc:
-            result = f"로그인 상태 확인 실패 | {str(exc)[:150]}"
-            self.set_status(f"{name}: {result}")
-            self.write_log(f"{name} | LOGIN_CHECK | {result}")
-            return result
-
     def capture_page_diagnostic(self, page, site, error):
         try:
             if page.is_closed():
@@ -1119,9 +927,6 @@ class PromoAuto:
                                 home_url = next(url for site_name, url in SITES if site_name == name)
                                 if not self.ensure_site_login(page, name, home_url):
                                     raise RuntimeError("로그인 확인 실패 또는 사용자 로그인 취소")
-                                if name == "UAMI7":
-                                    self.set_status("UAMI7: 채팅 3회 전송 및 화면 반영 대기 중...")
-                                    self.uami_greeting_checkpoint(page)
                                 self.post_results[name] = {"status": "등록 진행 중", "url": ""}
                                 self._save_results()
                                 def site_progress(message, site_name=name):
@@ -1191,7 +996,7 @@ class PromoAuto:
                 self.root.after(0, lambda: self.selected_post_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.retry_failed_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="disabled"))
-                self.root.after(0, lambda: self.verify_login_btn.configure(state="disabled"))
+                self.root.after(0, lambda: self.linfree_points_btn.configure(state="disabled"))
                 self.set_status("브라우저 종료됨")
 
     def close_app(self):
