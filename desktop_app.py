@@ -594,6 +594,8 @@ if __name__ == "__main__":
         acknowledge = __import__("updater").acknowledge_startup()
         if acknowledge:
             root.after(500, acknowledge)
+        if os.environ.get("PROMO_AUTO_TEST_EXIT") == "1":
+            root.after(1500, root.destroy)
         root.mainloop()
     else:
         raise SystemExit(0)
