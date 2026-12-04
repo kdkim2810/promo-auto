@@ -634,9 +634,9 @@ def _find_image_confirm(context):
             if "내 PC 사진 넣기" not in body_text and not ("사진 추가" in body_text and "최대" in body_text):
                 continue
             try:
-                images = frame.locator('img.button, img[role="button"], img[onclick]')
+                images = frame.locator("img")
                 candidates = []
-                for index in range(min(images.count(), 100)):
+                for index in range(min(images.count(), 300)):
                     candidate = images.nth(index)
                     if not _visible(candidate):
                         continue
@@ -648,11 +648,20 @@ def _find_image_confirm(context):
                     try:
                         position = candidate.evaluate("""el => {
                             const r = el.getBoundingClientRect();
-                            return {top:r.top, left:r.left, bottom:r.bottom};
+                            let node = el, interactive = false;
+                            for (let depth = 0; node && depth < 4; depth++, node = node.parentElement) {
+                                if (node.matches('a,button,[role="button"],[onclick]') ||
+                                    getComputedStyle(node).cursor === 'pointer') {
+                                    interactive = true; break;
+                                }
+                            }
+                            return {top:r.top, left:r.left, bottom:r.bottom, interactive};
                         }""")
+                        if not position.get("interactive"):
+                            continue
                         candidates.append((float(position["bottom"]), float(position["left"]), candidate))
                     except Exception:
-                        candidates.append((float(index), float(index), candidate))
+                        continue
                 if candidates:
                     candidates.sort(key=lambda item: (-item[0], item[1]))
                     return target_page, candidates[0][2]
