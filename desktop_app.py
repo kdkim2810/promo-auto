@@ -816,6 +816,10 @@ class PromoAuto:
             page.wait_for_timeout(900)
             self.close_site_popups(page)
             controls = self._login_controls(page)
+            try:
+                body = (page.locator("body").inner_text(timeout=2500) or "").lower()
+            except Exception:
+                body = ""
             if controls.get("logout"):
                 return "자동 로그인 성공 확인"
             if any(x in body for x in (
