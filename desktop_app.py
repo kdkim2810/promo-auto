@@ -7,6 +7,7 @@ import time
 import socket
 import subprocess
 import shutil
+import re
 import urllib.request
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
@@ -738,7 +739,7 @@ class PromoAuto:
                 browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{debug_port}", timeout=15000)
                 context = browser.contexts[0] if browser.contexts else browser.new_context()
                 page = context.pages[0] if context.pages else context.new_page()
-                page.on("dialog", lambda dialog: dialog.accept() if dialog.type == "alert" else dialog.dismiss())
+                page.on("dialog", self.handle_dialog)
                 page.on("close", lambda: browser_closed.set())
                 context.on("close", lambda: browser_closed.set())
                 self.browser_ready = True
@@ -785,11 +786,14 @@ class PromoAuto:
                                 )
                                 self.post_results[name] = {"status": "게시 성공", "url": result_url}
                             except Exception as exc:
-                                if "등록 여부를 확인하지 못했습니다" in str(exc):
+                                diagnostic = self.capture_page_diagnostic(page, name, exc)
+                                if isinstance(exc, PostSubmissionUncertain) or "등록 여부를 확인하지 못했습니다" in str(exc):
                                     self.post_results[name] = {"status": "확인 필요 (중복 방지)", "url": BOARD_URLS[name]}
                                 else:
                                     self.post_results[name] = {"status": f"실패: {str(exc)[:130]}", "url": BOARD_URLS[name]}
                                 self.write_log(f"{name} 게시 처리 결과: {exc}")
+                                if diagnostic:
+                                    self.write_log(f"{name} 진단 파일 저장: {diagnostic}")
                             self._save_results()
                         self.set_status("게시 작업 종료 | 사이트별 URL/실패 상태를 확인하세요.")
                         summary = []
@@ -827,6 +831,10 @@ class PromoAuto:
                         edge_process.kill()
                     except Exception:
                         pass
+            try:
+                shutil.rmtree(EDGE_PROFILE, ignore_errors=True)
+            except Exception:
+                pass
             self.browser_ready = False
             self.worker_running = False
             if not self.closing:
