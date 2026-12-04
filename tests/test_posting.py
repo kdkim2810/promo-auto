@@ -237,7 +237,7 @@ class LinfreeAttendanceTests(unittest.TestCase):
                 settle_buffer_seconds=5, state_path=state_path
             )
             self.assertLess(sum(retry.waits), 6000)
-            self.assertTrue(any("60초 대기 생략" in item for item in retry_logs))
+            self.assertTrue(any("300초 대기 생략" in item for item in retry_logs))
 
 
 
