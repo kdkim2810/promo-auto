@@ -302,6 +302,20 @@ def _fill_first(page, selectors, value):
 
 
 def _fill_body(page, body):
+    # UAMI's rich-text editor may expose its editable document body with
+    # spellcheck=false instead of a contenteditable attribute.
+    root_body = page.locator('body[spellcheck="false"]').first
+    try:
+        if root_body.count() and root_body.is_visible():
+            editable = root_body.is_editable() or bool(root_body.evaluate(
+                "(el) => el.isContentEditable || el.ownerDocument.designMode === 'on'"
+            ))
+            if editable:
+                root_body.fill(body, timeout=5000)
+                return True
+    except Exception:
+        pass
+
     selectors = [
         'textarea[name="wr_content"]', 'textarea#wr_content',
         'textarea[name="content"]', 'textarea[name="message"]',
@@ -863,7 +877,8 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
         except OSError as exc:
             log(f"린프리 출석 상태 저장 실패: {str(exc)[:120]}")
 
-    attendance_confirmed = has_today_attendance()
+    attendance_was_present = has_today_attendance()
+    attendance_confirmed = attendance_was_present
     if attendance_confirmed:
         log("린프리: 오늘 날짜의 계정별 출석 및 100P 지급 내역 확인됨")
     else:
@@ -908,6 +923,15 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
     )
     if same_day_state and state.get("settled") is True:
         log("린프리: 오늘 출석 및 대기 완료 기록 확인됨 · 60초 대기 생략")
+        return
+
+    # A previously completed attendance is already recorded by the server as
+    # "100P 지급 완료". On an app upgrade (before the local state file existed),
+    # do not impose a fresh 60-second wait for an attendance that is already done.
+    if attendance_was_present and not same_day_state:
+        confirmed_at = time.time()
+        save_state(confirmed_at, True)
+        log("린프리: 기존 출석 및 100P 지급 완료 확인 · 재실행 대기 생략")
         return
 
     now_epoch = time.time()

@@ -167,14 +167,23 @@ class LinfreeAttendanceTests(unittest.TestCase):
         self.assertTrue(any("본인 계정 100P 지급 확인" in item for item in logs))
         self.assertTrue(any("최소 75초 + 안정화 대기 완료" in item for item in logs))
 
-    def test_existing_attendance_still_waits_before_posting(self):
-        page = FakePage(attended=True)
-        logs = []
-        with patch("posting.time.monotonic", side_effect=lambda: page.clock):
-            posting._linfree_attendance(page, "testuser", logs.append, wait_seconds=75)
-        self.assertEqual(page.clicked, 0)
-        self.assertGreaterEqual(sum(page.waits), 75_000)
-        self.assertTrue(any("오늘 날짜의 계정별 출석" in item for item in logs))
+    def test_existing_attendance_skips_wait_and_persists_completion(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            state_path = Path(folder) / "linfree-attendance-state.json"
+            page = FakePage(attended=True)
+            logs = []
+            posting._linfree_attendance(
+                page, "testuser", logs.append, wait_seconds=60,
+                settle_buffer_seconds=5, state_path=state_path
+            )
+            self.assertEqual(page.clicked, 0)
+            self.assertLess(sum(page.waits), 6000)
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertTrue(state["settled"])
+            self.assertTrue(any("재실행 대기 생략" in item for item in logs))
 
     def test_does_not_post_if_attendance_credit_cannot_be_verified(self):
         page = FakePage(attended=False, mark_attended=False)
