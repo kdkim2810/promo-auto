@@ -273,7 +273,7 @@ class PromoAuto:
         # root inside each frame, then fall back to a chat-labelled container.
         page.goto("https://uami7.net/", wait_until="domcontentloaded", timeout=45000)
         self.close_site_popups(page)
-        messages = ("안녕하세요!", "반갑습니다.", "좋은 하루 보내세요!")
+        messages = ("11", "22", "33")
         finder = r"""() => {
             const visible = el => {
                 if (!el || !el.getClientRects().length) return false;
@@ -415,20 +415,21 @@ class PromoAuto:
             # Wait for the chat widget to render the sent message. Never assume
             # that filling the textbox means the message was actually delivered.
             delivered = False
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 18
             while time.monotonic() < deadline:
                 if self.stop_event.is_set():
                     raise RuntimeError("UAMI7 채팅 전송이 사용자 요청으로 취소되었습니다.")
                 try:
-                    container = target_frame.locator(target["container"])
-                    history_text = container.evaluate("""el => {
-                        const clone = el.cloneNode(true);
-                        clone.querySelectorAll('input,textarea,[contenteditable="true"],[role="textbox"]')
-                            .forEach(node => node.remove());
-                        return clone.innerText || '';
-                    }""")
-                    if history_text.count(message) > before_count:
-                        delivered = True
+                    for current_frame in page.frames:
+                        try:
+                            root = current_frame.locator("main.chat")
+                            if root.count() and message in root.first.inner_text(timeout=1200):
+                                delivered = True
+                                target_frame = current_frame
+                                break
+                        except Exception:
+                            continue
+                    if delivered:
                         break
                 except Exception:
                     pass
@@ -437,8 +438,12 @@ class PromoAuto:
                 raise RuntimeError(
                     f"UAMI7: 채팅 {index}/3회 전송 후 화면 반영을 확인하지 못했습니다. 게시판으로 이동하지 않습니다."
                 )
-            self.write_log(f"UAMI7: 좌측 채팅 인사 {index}/3회 실제 표시 확인")
-            page.wait_for_timeout(700)
+            self.write_log(f"UAMI7: 채팅 메시지 {index}/3 ({message}) 화면 반영 확인")
+            try:
+                page.wait_for_load_state("networkidle", timeout=5000)
+            except Exception:
+                pass
+            page.wait_for_timeout(1800)
         self.write_log("UAMI7: 좌측 채팅 인사 3회 전송 및 화면 반영 확인 완료")
 
     def login_checkpoint(self, site, url):
@@ -1032,12 +1037,16 @@ class PromoAuto:
                                 if not self.ensure_site_login(page, name, home_url):
                                     raise RuntimeError("로그인 확인 실패 또는 사용자 로그인 취소")
                                 if name == "UAMI7":
+                                    self.set_status("UAMI7: 채팅 3회 전송 및 화면 반영 대기 중...")
                                     self.uami_greeting_checkpoint(page)
                                 self.post_results[name] = {"status": "등록 진행 중", "url": ""}
                                 self._save_results()
+                                def site_progress(message, site_name=name):
+                                    self.write_log(message)
+                                    self.set_status(f"{site_name}: {message[:110]}")
                                 publish_result = publish_one(
                                     page, name, BOARD_URLS[name], PROMO_TITLE, PROMO_BODY,
-                                    self.image_path, self.captcha_checkpoint, self.write_log,
+                                    self.image_path, self.captcha_checkpoint, site_progress,
                                     account_username=keyring.get_password("PromoAuto", f"{name}:username"),
                                     cancel_event=self.stop_event
                                 )

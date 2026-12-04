@@ -75,6 +75,11 @@ def _visible(locator):
 def _find_write_page(page, board_url):
     page.goto(board_url, wait_until="domcontentloaded", timeout=30000)
     page.wait_for_timeout(900)
+    expected = urlparse(board_url)
+    current = urlparse(page.url)
+    if expected.netloc == "linfree.net" and current.path.rstrip("/") == "/bbs/new.php":
+        page.goto(board_url, wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(1200)
     try:
         page.wait_for_load_state("networkidle", timeout=2500)
     except Exception:
@@ -154,6 +159,9 @@ def _find_write_page(page, board_url):
                 if not _visible(item):
                     continue
                 href = item.get_attribute("href") or ""
+                resolved = urlparse(urljoin(page.url, href)) if href else None
+                if expected.netloc == "linfree.net" and resolved and resolved.path.rstrip("/") == "/bbs/new.php":
+                    continue
                 key = (selector, index, href)
                 if key in attempted:
                     continue
@@ -182,6 +190,11 @@ def _find_write_page(page, board_url):
             ])).strip().casefold()
         except Exception:
             label = ""
+        if expected.netloc == "linfree.net":
+            href_value = item.get_attribute("href") or ""
+            resolved = urlparse(urljoin(page.url, href_value)) if href_value else None
+            if resolved and resolved.path.rstrip("/") == "/bbs/new.php":
+                continue
         if not any(word in label for word in (
             "글쓰기", "글 작성", "게시글 작성", "새 글", "새글", "글 등록",
             "게시글 등록", "btn_write", "write.php", "mode=write", "write"
@@ -772,6 +785,7 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
             raise RuntimeError("린프리: 출석 버튼을 눌렀지만 오늘 날짜의 본인 계정 및 100P 지급 내역을 확인하지 못했습니다. 중복 출석/포인트 오류 방지를 위해 게시를 중단합니다.")
         log("린프리: 오늘 출석 및 본인 계정 100P 지급 확인")
 
+    log("린프리 진행 상태: 출석 확인 완료 · 게시 전 대기 시작")
     log(f"린프리: 출석 확인 완료. 최소 대기 {wait_seconds}초 시작")
     deadline = time.monotonic() + wait_seconds
     while time.monotonic() < deadline:
@@ -780,10 +794,12 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
         if page.is_closed():
             raise RuntimeError("린프리: 출석 후 포인트 반영 대기 중 브라우저가 종료되었습니다.")
         remaining = deadline - time.monotonic()
+        log(f"린프리 진행 상태: 출석 확인 완료 · 게시 전 대기 중 ({max(0, int(remaining))}초 남음)")
         page.wait_for_timeout(max(100, min(5000, int(remaining * 1000))))
 
     # 60 seconds is only the minimum. Add a short settlement buffer, then wait
     # for the attendance page's network activity to settle before opening the editor.
+    log("린프리 진행 상태: 최소 대기 완료 · 포인트 반영 및 페이지 안정화 확인 중")
     if settle_buffer_seconds > 0:
         log(f"린프리: 최소 대기 완료. 추가 안정화 {settle_buffer_seconds}초 진행")
         page.wait_for_timeout(settle_buffer_seconds * 1000)
