@@ -822,6 +822,8 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
         raise RuntimeError("게시글 등록 버튼을 찾지 못했습니다. 작성 화면에서 직접 확인이 필요합니다.")
 
     def click_submit():
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("게시글 제출 직전 사용자 요청으로 작업이 취소되었습니다.")
         current = _submit_button(page)
         if current is None or not current.is_enabled():
             raise RuntimeError(f"{site}: 게시글 작성완료 버튼이 없거나 비활성 상태입니다.")
