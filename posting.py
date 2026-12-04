@@ -119,6 +119,14 @@ def _find_write_page(page, board_url):
             target.locator(subject_selector).first.wait_for(state="visible", timeout=10000)
         except Exception:
             target.wait_for_timeout(1000)
+        if not has_editor(target):
+            try:
+                live_pages = [candidate for candidate in page.context.pages if not candidate.is_closed()]
+                for candidate in live_pages:
+                    if has_editor(candidate):
+                        return candidate
+            except Exception:
+                pass
         return target
 
     if has_editor(page):
@@ -722,6 +730,7 @@ def _linfree_attendance(page, username, log, wait_seconds=75, cancel_event=None)
     log(f"린프리: 출석 후 {wait_seconds}초 포인트 반영 대기 완료. 게시글 작성 진행")
 
 def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None):
+    original_page = page
     if site == "린프리":
         _linfree_attendance(page, account_username, log, wait_seconds=75, cancel_event=cancel_event)
     if site == "오락실":
@@ -860,4 +869,9 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
             f"등록 시도 후 결과 확인 필요: {str(exc)[:300]}"
         ) from exc
     log(f"{site} 게시 완료 확인: {result_url} (이미지 첨부: {'예' if image_attached else '아니오'})")
+    if page is not original_page:
+        try:
+            page.close()
+        except Exception:
+            pass
     return result_url
