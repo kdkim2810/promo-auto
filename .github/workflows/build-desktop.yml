@@ -5,7 +5,9 @@ on:
     branches: [main]
     paths:
       - "desktop_app.py"
+      - "posting.py"
       - "updater.py"
+      - "tests/**"
       - "version.txt"
       - "requirements-desktop.txt"
       - ".github/workflows/build-desktop.yml"
@@ -56,17 +58,51 @@ jobs:
           pip install -r requirements-desktop.txt
       - name: Compile-check application modules
         run: python -m py_compile desktop_app.py updater.py posting.py
-      - name: Build standalone executable
-        run: pyinstaller --noconfirm --clean --onefile --windowed --collect-all keyring --hidden-import keyring.backends.Windows --hidden-import win32ctypes.pywin32 --name promo-auto desktop_app.py
-      - name: Smoke-test packaged desktop application
+      - name: Locate Microsoft runtime dependencies
+        id: runtime
         shell: pwsh
         run: |
-          $process = Start-Process -FilePath "dist/promo-auto.exe" -PassThru
-          Start-Sleep -Seconds 5
-          $process.Refresh()
-          if ($process.HasExited) { throw "Packaged application exited during startup smoke test." }
-          Stop-Process -Id $process.Id -Force
-
+          $root = $env:pythonLocation
+          $names = @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
+          $args = @()
+          foreach ($name in $names) {
+            $candidate = Join-Path $root $name
+            if (-not (Test-Path $candidate)) { $candidate = Join-Path "$env:WINDIR\System32" $name }
+            if (Test-Path $candidate) {
+              $args += "--add-binary"
+              $args += "$candidate;."
+            }
+          }
+          if ($args.Count -eq 0) { throw "No Microsoft Visual C++ runtime DLLs were found." }
+          $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($args | ConvertTo-Json -Compress)))
+          "pyinstaller_args=$encoded" >> $env:GITHUB_OUTPUT
+      - name: Build standalone executable
+        shell: pwsh
+        run: |
+          $extra = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("${{ steps.runtime.outputs.pyinstaller_args }}")) | ConvertFrom-Json
+          $args = @("--noconfirm", "--clean", "--onefile", "--windowed", "--collect-all", "keyring", "--hidden-import", "keyring.backends.Windows", "--hidden-import", "win32ctypes.pywin32", "--name", "promo-auto")
+          $args += $extra
+          $args += "desktop_app.py"
+          & pyinstaller @args
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed." }
+      - name: Verify bundled Python and VC runtime DLLs
+        shell: pwsh
+        run: |
+          $listing = (& pyi-archive_viewer -l dist/promo-auto.exe 2>&1 | Out-String)
+          if ($listing -notmatch "python312\.dll") { throw "python312.dll missing from onefile archive." }
+          if ($listing -notmatch "vcruntime140\.dll") { throw "vcruntime140.dll missing from onefile archive." }
+      - name: Smoke-test packaged desktop application (three clean launches)
+        shell: pwsh
+        run: |
+          1..3 | ForEach-Object {
+            $p = Start-Process -FilePath (Resolve-Path "dist/promo-auto.exe") -ArgumentList "--smoke-test" -PassThru
+            if (-not $p.WaitForExit(20000)) {
+              Stop-Process -Id $p.Id -Force
+              throw "Smoke launch $_ timed out."
+            }
+            if ($p.ExitCode -ne 0) { throw "Smoke launch $_ failed with exit code $($p.ExitCode)." }
+            Start-Sleep -Seconds 2
+          }
       - name: Generate update manifest
         shell: pwsh
         run: |
