@@ -588,7 +588,7 @@ def _find_image_confirm(context):
             continue
         for frame in list(target_page.frames):
             try:
-                body_text = re.sub(r"\\s+", " ", frame.locator("body").inner_text(timeout=500) or "")
+                body_text = re.sub(r"\s+", " ", frame.locator("body").inner_text(timeout=500) or "")
             except Exception:
                 continue
             if "내 PC 사진 넣기" not in body_text and not ("사진 추가" in body_text and "최대" in body_text):
@@ -601,7 +601,7 @@ def _find_image_confirm(context):
                         if not _visible(item) or not item.is_enabled():
                             continue
                         label = " ".join(filter(None, [item.inner_text(timeout=200), item.get_attribute("value"), item.get_attribute("aria-label"), item.get_attribute("title"), item.get_attribute("alt")]))
-                        if re.sub(r"\\s+", "", label).casefold() == "확인":
+                        if re.sub(r"\s+", "", label).casefold() == "확인":
                             return target_page, item
                 except Exception:
                     continue
@@ -617,7 +617,7 @@ def _find_image_confirm(context):
                     info = item.evaluate("""el => {
                       const r=el.getBoundingClientRect();
                       const nodes=[...document.querySelectorAll('body *')].filter(n=>{
-                        const t=(n.innerText||'').replace(/\\s+/g,' ');
+                        const t=(n.innerText||'').replace(/\s+/g,' ');
                         const b=n.getBoundingClientRect();
                         return t.includes('내 PC 사진 넣기') && b.width>500 && b.height>250 &&
                                b.width<innerWidth && b.height<innerHeight;
