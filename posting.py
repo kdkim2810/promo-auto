@@ -577,6 +577,30 @@ def _select_uami_category(page):
     return False
 
 
+def _find_image_confirm(context):
+    """Find the exact visible confirmation control across every uploader page/frame."""
+    for target_page in list(context.pages):
+        try:
+            if target_page.is_closed():
+                continue
+        except Exception:
+            continue
+        for frame in list(target_page.frames):
+            for selector in ("button", 'input[type="button"]', 'input[type="submit"]', '[role="button"]', "a"):
+                try:
+                    controls = frame.locator(selector)
+                    for index in range(min(controls.count(), 250)):
+                        candidate = controls.nth(index)
+                        if not _visible(candidate) or not candidate.is_enabled():
+                            continue
+                        label = " ".join(filter(None, [candidate.inner_text(timeout=350), candidate.get_attribute("value"), candidate.get_attribute("aria-label"), candidate.get_attribute("title")]))
+                        label = re.sub(r"\\s+", "", label).casefold()
+                        if label == "확인":
+                            return target_page, candidate
+                except Exception:
+                    continue
+    return None, None
+
 def _attach_image(page, image_path, site, log=None):
     def report(reason):
         message = f"{site}: 이미지 업로드 안함 | {reason}"
@@ -696,21 +720,16 @@ def _attach_image(page, image_path, site, log=None):
                         # confirmation button. Never click "사진 추가" again here:
                         # doing so reopens the file chooser and repeats the upload.
                         upload_dialog_processed = True
+                        confirm_page = None
                         confirm = None
-                        # The file input and confirmation control may live in
-                        # different frames of the same editor dialog.
-                        for confirm_frame in target_page.frames:
-                            try:
-                                buttons = confirm_frame.locator("button")
-                                for button_index in range(buttons.count()):
-                                    candidate = buttons.nth(button_index)
-                                    if not _visible(candidate) or not candidate.is_enabled():
-                                        continue
-                                    label = re.sub(r"\s+", " ", (candidate.inner_text(timeout=500) or "")).strip()
-                                    if label == "확인":
-                                        confirm = candidate
-                                        break
-                                if confirm is None:
+                        # Uploader can be a separate page or nested frame.
+                        confirm_deadline = time.monotonic() + 8
+                        while time.monotonic() < confirm_deadline:
+                            confirm_page, confirm = _find_image_confirm(context)
+                            if confirm is not None:
+                                break
+                            target_page.wait_for_timeout(300)
+                        if confirm is None:
                                     candidate = confirm_frame.locator(
                                         'input[type="button"][value="확인"], input[type="submit"][value="확인"]'
                                     ).first
@@ -725,12 +744,26 @@ def _attach_image(page, image_path, site, log=None):
                                 log(f"{site}: 사진 선택 완료 · 업로더의 정확한 '확인' 버튼을 찾지 못함")
                             return False
                         try:
-                            confirm.click(timeout=5000)
-                            target_page.wait_for_timeout(1500)
+                            confirm.click(timeout=7000)
+                            confirm_page.wait_for_timeout(1200)
                         except Exception as exc:
                             if log:
-                                log(f"{site}: 사진 업로더 확인 버튼 클릭 실패: {str(exc)[:100]}")
+                                log(f"{site}: 사진 업로더 확인 버튼 클릭 실패: {str(exc)[:140]}")
                             return False
+                        verify_deadline = time.monotonic() + 5
+                        while time.monotonic() < verify_deadline:
+                            if editor_preview():
+                                return True
+                            try:
+                                text = (page.locator("body").inner_text(timeout=800) or "").casefold()
+                                if any(x in text for x in ("업로드 완료", "첨부 완료", "삽입 완료")):
+                                    return True
+                            except Exception:
+                                pass
+                            page.wait_for_timeout(300)
+                        if log:
+                            log(f"{site}: 확인 버튼을 눌렀지만 에디터의 이미지 반영을 확인하지 못함")
+                        return False
                         if editor_preview():
                             return True
                         try:
@@ -838,6 +871,27 @@ def _attach_image(page, image_path, site, log=None):
     if editor_preview():
         return True
     return report("사진/첨부 컨트롤을 찾지 못했거나 파일 첨부 확인 실패")
+
+def _linfree_current_points(page):
+    """Read the logged-in member's MP(Member Point) balance from the page."""
+    try:
+        body = page.locator("body").inner_text(timeout=2500) or ""
+    except Exception:
+        return None
+    normalized = re.sub(r"\\s+", " ", body)
+    patterns = (
+        r"MP\\s*\\(\\s*Member\\s*Point\\s*\\)\\s*[:：]?\\s*([0-9][0-9,]*)",
+        r"Member\\s*Point\\s*[:：]?\\s*([0-9][0-9,]*)",
+        r"회원\\s*포인트\\s*[:：]?\\s*([0-9][0-9,]*)\\s*P?",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, normalized, re.I)
+        if match:
+            try:
+                return int(match.group(1).replace(",", ""))
+            except ValueError:
+                return None
+    return None
 
 def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None, settle_buffer_seconds=5, state_path=None):
     if not username or not username.strip():
@@ -1010,10 +1064,18 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
 def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None, attendance_state_path=None):
     original_page = page
     if site == "린프리":
-        _linfree_attendance(
-            page, account_username, log, wait_seconds=60, settle_buffer_seconds=5,
-            cancel_event=cancel_event, state_path=attendance_state_path
-        )
+        initial_points = _linfree_current_points(page)
+        if initial_points is not None and initial_points >= 200:
+            log(f"린프리: 로그인 직후 MP {initial_points}P 확인 · 출석 없이 바로 게시글 작성")
+        else:
+            if initial_points is None:
+                log("린프리: 로그인 직후 MP 잔액을 판독하지 못함 · 안전하게 출석 절차부터 진행")
+            else:
+                log(f"린프리: 로그인 직후 MP {initial_points}P 확인 · 출석부터 진행")
+            _linfree_attendance(
+                page, account_username, log, wait_seconds=60, settle_buffer_seconds=5,
+                cancel_event=cancel_event, state_path=attendance_state_path
+            )
     if site == "오락실":
         # Hide known ad overlays, but preserve same-origin popup windows because
         # the editor's photo/file button may open its uploader in a popup.
