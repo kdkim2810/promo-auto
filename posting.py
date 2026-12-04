@@ -402,20 +402,20 @@ def _attach_image(page, image_path, site):
         selectors = (
             '#wr_content img', '.se2_inputarea img', '.cke_editable img',
             '.note-editable img', '[contenteditable="true"] img',
-            '.file_list', '.attached_file', '.upload_file', '.se2_image'
+            '.file_list li', '.attached_file a', '.upload_file a'
         )
         for frame in page.frames:
             for selector in selectors:
                 try:
                     loc = frame.locator(selector)
-                    for index in range(min(loc.count(), 20)):
+                    for index in range(min(loc.count(), 30)):
                         item = loc.nth(index)
                         if item.is_visible():
                             if selector.endswith("img"):
                                 src = (item.get_attribute("src") or "").strip()
                                 if src and not src.startswith("data:image/gif"):
                                     return True
-                            else:
+                            elif (item.inner_text(timeout=500) or "").strip():
                                 return True
                 except Exception:
                     continue
@@ -425,6 +425,34 @@ def _attach_image(page, image_path, site):
                 return True
         except Exception:
             pass
+        return False
+
+    def file_belongs_to_post_form(target_page):
+        for frame in target_page.frames:
+            try:
+                inputs = frame.locator('input[type="file"]')
+                for index in range(inputs.count()):
+                    item = inputs.nth(index)
+                    names = item.evaluate(
+                        "(el) => Array.from(el.files || []).map(f => f.name.toLowerCase())"
+                    )
+                    if expected not in names:
+                        continue
+                    try:
+                        belongs = item.evaluate("""el => {
+                            const form = el.form;
+                            const title = document.querySelector(
+                              'input[name="wr_subject"], input#wr_subject, input[name="subject"], input[name="title"]'
+                            );
+                            return !!form && (!!(title && form.contains(title)) ||
+                                /write_update\\.php/i.test(form.action || ''));
+                        }""")
+                    except Exception:
+                        belongs = False
+                    if belongs:
+                        return True
+            except Exception:
+                continue
         return False
 
     def upload_inputs(target_page, *, popup=False):
@@ -444,44 +472,41 @@ def _attach_image(page, image_path, site):
                         target_page.wait_for_timeout(900)
                         if not selected(target_page):
                             continue
+                        if not popup and file_belongs_to_post_form(target_page):
+                            # A file input owned by the actual post form will be
+                            # submitted with the post; no separate upload action is needed.
+                            return True
+                        action_selectors = (
+                            'button:has-text("업로드")', 'a:has-text("업로드")',
+                            'input[type="submit"][value*="업로드"]',
+                            'button:has-text("삽입")', 'button:has-text("사진 추가")',
+                            'button:has-text("사진첨부")', 'button:has-text("첨부")',
+                            'input[type="button"][value*="확인"]', 'button:has-text("확인")'
+                        )
+                        action_scope = target_page
                         if not popup:
-                            # On the post form, a selected file is submitted with
-                            # the post. In a separate uploader, selection alone
-                            # is not proof that the image reached the editor.
-                            try:
-                                in_post_form = item.evaluate("""el => {
-                                    const form = el.form;
-                                    const title = document.querySelector(
-                                      'input[name="wr_subject"], input#wr_subject, input[name="subject"], input[name="title"]'
-                                    );
-                                    return !!form && !!title && form.contains(title);
-                                }""")
-                            except Exception:
-                                in_post_form = False
-                            if in_post_form:
-                                return True
-                        if popup:
-                            for selector in (
-                                'button:has-text("업로드")', 'input[type="submit"][value*="업로드"]',
-                                'button:has-text("삽입")', 'button:has-text("사진 추가")',
-                                'input[type="button"][value*="확인"]', 'button:has-text("확인")'
-                            ):
-                                action = target_page.locator(selector).first
-                                if _visible(action) and action.is_enabled():
-                                    try:
-                                        action.click(timeout=4000)
-                                        target_page.wait_for_timeout(1800)
-                                    except Exception:
-                                        pass
+                            for dialog_selector in ('[role="dialog"]:visible', '.modal:visible', '.cke_dialog:visible'):
+                                candidate = target_page.locator(dialog_selector).first
+                                if _visible(candidate):
+                                    action_scope = candidate
                                     break
-                            if editor_preview():
+                        for selector in action_selectors:
+                            action = action_scope.locator(selector).first
+                            if _visible(action) and action.is_enabled():
+                                try:
+                                    action.click(timeout=4000)
+                                    target_page.wait_for_timeout(1800)
+                                except Exception:
+                                    pass
+                                break
+                        if editor_preview():
+                            return True
+                        try:
+                            text = (target_page.locator("body").inner_text(timeout=1000) or "").casefold()
+                            if any(x in text for x in ("업로드 완료", "첨부 완료", "삽입 완료")):
                                 return True
-                            try:
-                                text = (target_page.locator("body").inner_text(timeout=1000) or "").casefold()
-                                if any(x in text for x in ("업로드 완료", "첨부 완료", "삽입 완료")):
-                                    return True
-                            except Exception:
-                                pass
+                        except Exception:
+                            pass
                     except Exception:
                         continue
             except Exception:
@@ -528,7 +553,9 @@ def _attach_image(page, image_path, site):
                             item.click(timeout=3500)
                         chooser_info.value.set_files(str(image), timeout=15000)
                         page.wait_for_timeout(1000)
-                        if selected(page) or editor_preview():
+                        if file_belongs_to_post_form(page) or editor_preview():
+                            return True
+                        if upload_inputs(page, popup=False):
                             return True
                     except Exception:
                         # A toolbar may open a same-origin upload popup or an
