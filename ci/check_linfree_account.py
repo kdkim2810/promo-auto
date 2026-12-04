@@ -42,7 +42,7 @@ def main():
             page.wait_for_load_state("domcontentloaded", timeout=20000)
             page.wait_for_timeout(1800)
 
-            body = re.sub(r"\\s+", " ", page.locator("body").inner_text(timeout=10000) or "")
+            body = re.sub(r"\s+", " ", page.locator("body").inner_text(timeout=10000) or "")
             if page.locator('input[name="mb_password"]').count() or "로그인" in page.title() and "로그아웃" not in body:
                 if any(word in body for word in ("자동등록방지", "보안문자", "사람인지 확인", "비정상적인")):
                     raise RuntimeError("Linfree login is blocked by a security challenge")
@@ -52,9 +52,9 @@ def main():
             # The signed-in header/card is the source of truth. Require an
             # explicit label/value pair; never infer a balance from attendance.
             patterns = (
-                r"포인트\\s*[:：]?\\s*([0-9][0-9,]*)",
-                r"MP\\s*\\(\\s*Member\\s*Point\\s*\\)\\s*[:：]?\\s*([0-9][0-9,]*)",
-                r"Member\\s*Point\\s*[:：]?\\s*([0-9][0-9,]*)",
+                r"포인트\s*[:：]?\s*([0-9][0-9,]*)",
+                r"MP\s*\(\s*Member\s*Point\s*\)\s*[:：]?\s*([0-9][0-9,]*)",
+                r"Member\s*Point\s*[:：]?\s*([0-9][0-9,]*)",
             )
             for pattern in patterns:
                 match = re.search(pattern, body, re.I)
