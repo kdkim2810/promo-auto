@@ -608,7 +608,7 @@ def _find_image_confirm(context):
                                 candidate.get_attribute("title"),
                                 candidate.get_attribute("alt")
                             ]))
-                            label = re.sub(r"\\s+", "", label).casefold()
+                            label = re.sub(r"\s+", "", label).casefold()
                         except Exception:
                             label = ""
                         if label == "확인":
@@ -616,7 +616,7 @@ def _find_image_confirm(context):
                         try:
                             parent = candidate.locator("xpath=ancestor-or-self::*[self::button or self::a or @role='button' or @onclick][1]")
                             if parent.count() and _visible(parent) and parent.is_enabled():
-                                parent_label = re.sub(r"\\s+", "", parent.inner_text(timeout=250) or "").casefold()
+                                parent_label = re.sub(r"\s+", "", parent.inner_text(timeout=250) or "").casefold()
                                 if parent_label == "확인":
                                     return target_page, parent
                         except Exception:
