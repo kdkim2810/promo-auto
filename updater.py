@@ -88,20 +88,32 @@ def _start_windows_swap(new_file):
     log_file = UPDATE_DIR / "update.log"
     script.write_text(
         r"""
-param([int]$OldPid, [string]$CurrentExe, [string]$NewExe, [string]$BackupExe, [string]$LogFile)
+param([int]$OldPid, [string]$CurrentExe, [string]$NewExe, [string]$BackupExe, [string]$LogFile, [string]$HealthFile)
 $ErrorActionPreference = 'Stop'
+function Test-PythonStartup([string]$Exe, [string]$Marker) {
+    Remove-Item -LiteralPath $Marker -Force -ErrorAction SilentlyContinue
+    $p = Start-Process -FilePath $Exe -ArgumentList @('--promo-update-healthcheck', $Marker) -PassThru
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-Path -LiteralPath $Marker) { return $true }
+        if ($p.HasExited -and $p.ExitCode -ne 0) { throw "Python startup healthcheck exited with code $($p.ExitCode)." }
+        Start-Sleep -Milliseconds 250
+    }
+    throw 'Python startup healthcheck timed out; the executable may not be able to load its Python DLL.'
+}
 try {
+    # Validate the downloaded executable BEFORE touching the working installation.
+    Test-PythonStartup $NewExe ($HealthFile + '.staged')
     if ($OldPid -gt 0) { Wait-Process -Id $OldPid -ErrorAction SilentlyContinue }
     Start-Sleep -Milliseconds 700
     if (Test-Path -LiteralPath $BackupExe) { Remove-Item -LiteralPath $BackupExe -Force }
     Copy-Item -LiteralPath $CurrentExe -Destination $BackupExe -Force
     Move-Item -LiteralPath $NewExe -Destination $CurrentExe -Force
-    $p = Start-Process -FilePath $CurrentExe -PassThru
-    Start-Sleep -Seconds 8
-    $p.Refresh()
-    if ($p.HasExited) { throw '새 버전 프로세스가 시작 직후 종료되었습니다.' }
+    # Validate again at the final install path. Keep the old binary until this succeeds.
+    Test-PythonStartup $CurrentExe $HealthFile
+    Start-Process -FilePath $CurrentExe
     Remove-Item -LiteralPath $BackupExe -Force -ErrorAction SilentlyContinue
-    Add-Content -LiteralPath $LogFile -Value '업데이트 교체 및 실행 성공'
+    Add-Content -LiteralPath $LogFile -Value '다운로드 파일 및 설치 경로 Python 시작 검증 성공; 업데이트 완료'
 } catch {
     Add-Content -LiteralPath $LogFile -Value ('업데이트 실패: ' + $_.Exception.Message)
     if (Test-Path -LiteralPath $BackupExe) {
@@ -111,9 +123,14 @@ try {
         Add-Content -LiteralPath $LogFile -Value '이전 버전으로 롤백 완료'
     }
 }
+finally {
+    Remove-Item -LiteralPath ($HealthFile + '.staged') -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $HealthFile -Force -ErrorAction SilentlyContinue
+}
 """.strip(),
         encoding="utf-8",
     )
+    health_file = UPDATE_DIR / f"startup-{os.getpid()}-{int(time.time())}.ok"
     args = [
         "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-WindowStyle", "Hidden", "-File", str(script),
@@ -122,6 +139,7 @@ try {
         "-NewExe", str(new_file),
         "-BackupExe", str(backup),
         "-LogFile", str(log_file),
+        "-HealthFile", str(health_file),
     ]
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     subprocess.Popen(args, creationflags=creationflags, close_fds=True)
