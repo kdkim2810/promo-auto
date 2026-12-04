@@ -8,11 +8,13 @@ from pathlib import Path
 
 BOARD_URLS = {
     "프리베네": "https://freebene.com/etc",
-    "UAMI7": "https://uami7.net/bbs/board.php?bo_table=manu5_51&sca=%EA%B8%B0%ED%83%80",
+    "프리월드": "https://free-world.xyz/board5",
     "린프리": "https://linfree.net/etc_freeserver",
     "투데이존": "https://todayzo.net/bbs/board.php?bo_table=etc",
     "오락실": "https://oraksil.cc/bbs/board.php?bo_table=etc",
 }
+
+FREEWORLD_WRITE_URL = "https://free-world.xyz/index.php?mid=board5&act=dispBoardWrite"
 
 LINFREE_ATTENDANCE_URL = "https://linfree.net/bbs/board.php?bo_table=attendance"
 LINFREE_ATTENDANCE_SEARCH_URL = "https://linfree.net/attendance"
@@ -119,7 +121,7 @@ def _find_write_page(page, board_url):
 
     subject_selector = (
         'input[name="wr_subject"], input#wr_subject, '
-        'input[name="subject"], input[name="title"]'
+        'input[name="subject"], input[name="title"], input#title'
     )
 
     def has_editor(target):
@@ -169,6 +171,24 @@ def _find_write_page(page, board_url):
 
     if has_editor(page):
         return page
+
+    if expected.hostname in ("free-world.xyz", "www.free-world.xyz"):
+        # Rhymix board5 is a member-only board. Navigate to its canonical write
+        # action directly instead of searching the long board list or scrolling.
+        page.goto(FREEWORLD_WRITE_URL, wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(700)
+        if has_editor(page):
+            return page
+        try:
+            page_text = re.sub(r"\\s+", " ", page.locator("body").inner_text(timeout=1500) or "")
+        except Exception:
+            page_text = ""
+        if "로그인이 필요합니다" in page_text or page.locator('input[type="password"]:visible').count():
+            raise RuntimeError("프리월드: 글쓰기 전에 로그인이 필요합니다. Edge에서 로그인한 뒤 다시 시도하세요.")
+        raise RuntimeError(
+            f"프리월드: Rhymix 글쓰기 폼을 찾지 못했습니다. "
+            f"현재 URL: {page.url} | 페이지 제목: {page.title()}"
+        )
 
     if expected.netloc == "linfree.net":
         # Linfree's actual board control is an anchor to /etc_freeserver/write.
@@ -834,6 +854,43 @@ def _attach_image(page, image_path, site, log=None):
 
     upload_dialog_processed = False
 
+    def attach_freeworld_form_file():
+        """Prefer Rhymix's ordinary post-form file input; no editor popup or scrolling."""
+        if site != "프리월드":
+            return None
+        title_field = page.locator('input[name="title"], input#title, input[name="wr_subject"]').first
+        if not title_field.count():
+            return None
+        try:
+            form = title_field.locator("xpath=ancestor::form[1]")
+            if not form.count():
+                return None
+            inputs = form.locator('input[type="file"]')
+            for index in range(min(inputs.count(), 12)):
+                item = inputs.nth(index)
+                accept = (item.get_attribute("accept") or "").casefold()
+                if accept and not any(token in accept for token in (
+                    "image", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", "*/*"
+                )):
+                    continue
+                item.set_input_files(str(image), timeout=15000)
+                names = item.evaluate(
+                    "(el) => Array.from(el.files || []).map(f => f.name.toLowerCase())"
+                )
+                if expected not in names:
+                    continue
+                belongs = item.evaluate(
+                    "(el) => !!el.form && el.form.contains(document.querySelector('input[name=title],input#title,input[name=wr_subject]'))"
+                )
+                if belongs:
+                    if log:
+                        log(f"{site}: Rhymix 게시글 폼의 파일 첨부란에 이미지 직접 선택 확인")
+                    return True
+        except Exception as exc:
+            if log:
+                log(f"{site}: 직접 파일 첨부 방식 사용 불가, 에디터 이미지 버튼 방식으로 전환 ({str(exc)[:100]})")
+        return None
+
     def confirm_uploader_once():
         """Click 확인 only after CHEditor explicitly reports at least one selected photo."""
         nonlocal upload_dialog_processed
@@ -954,8 +1011,14 @@ def _attach_image(page, image_path, site, log=None):
                 continue
         return False
 
-    # Click the editor's own photo/file toolbar control first. Do not navigate
-    # to a photo board or any unrelated site page as a fallback.
+    # FreeWorld/Rhymix: first use the normal file input in the post form.
+    # This is the preferred path and avoids editor popups and scroll-triggering clicks.
+    direct_attachment = attach_freeworld_form_file()
+    if direct_attachment is True:
+        return True
+
+    # Click the editor's own photo/file toolbar control only when no direct
+    # post-form attachment input exists. Do not navigate to unrelated pages.
     selectors = [
         # CHEditor5 controls are often divs with semantic name/title attributes,
         # not buttons. Prefer those stable semantics over version-specific CSS.
