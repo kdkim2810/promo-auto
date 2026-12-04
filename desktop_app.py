@@ -321,7 +321,7 @@ class PromoAuto:
         return next(((n, u) for n, u in SITES if n == name), None)
 
     def reset_post_states(self):
-        if any(str(item.get("status", "")).startswith("등록 진행 중") for item in self.post_results.values()):
+        if any(str(item.get("status", "")).startswith(("접속 중", "등록 진행 중")) for item in self.post_results.values()):
             messagebox.showwarning("초기화 불가", "게시 작업이 진행 중일 때는 상태를 초기화할 수 없습니다.")
             return
         if not messagebox.askyesno(
