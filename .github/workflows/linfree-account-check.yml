@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "ci/check_linfree_account.py"
+      - "linfree_account_check.py"
       - ".github/workflows/linfree-account-check.yml"
       - "posting.py"
       - "tests/test_posting.py"
