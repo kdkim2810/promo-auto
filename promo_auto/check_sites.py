@@ -24,6 +24,16 @@ HEADERS = {
 }
 LOGIN_IN = ["로그아웃", "logout", "마이페이지", "정보수정", "회원정보수정"]
 LOGIN_OUT = ["로그인", "login", "회원가입"]
+CHALLENGE_MARKERS = [
+    "making sure you're not a bot",
+    "verify you are human",
+    "checking your browser",
+    "cf-chl-",
+    "captcha",
+    "사람인지 확인",
+    "자동화된 요청",
+    "보안 확인을 진행",
+]
 MAX_ATTEMPTS = 2
 
 
@@ -79,28 +89,42 @@ def check_site(browser, site):
             context = browser.new_context(**kwargs)
             page = context.new_page()
             response = page.goto(site["url"], wait_until="domcontentloaded", timeout=12000)
-            page.wait_for_timeout(500)
+            page.wait_for_timeout(700)
             status = response.status if response else None
             item["browser_status"] = status
             item["final_url"] = page.url
             item["title"] = page.title()
             try:
-                body = page.locator("body").inner_text(timeout=3000).lower()
+                body = page.locator("body").inner_text(timeout=3000)
             except Exception:
                 body = ""
-            if any(marker.lower() in body for marker in LOGIN_IN):
-                item["login_status"] = "로그인 표시 감지"
-            elif any(marker.lower() in body for marker in LOGIN_OUT):
-                item["login_status"] = "로그인 여부 미확인(로그인 링크 노출)"
-            else:
-                item["login_status"] = "판별 불가"
+            searchable = (item["title"] + "\n" + body + "\n" + page.url).lower()
 
-            # 403/429 are reachable at network level, but not accessible for this check.
-            item["access_status"] = (
-                "성공" if status is not None and 200 <= status < 400
-                else "차단 또는 오류"
-            )
-            item["result"] = "OK" if item["access_status"] == "성공" else "FAIL"
+            if any(marker in searchable for marker in CHALLENGE_MARKERS):
+                item["access_status"] = "봇 확인 화면(추가 인증 필요)"
+                item["login_status"] = "판별 불가"
+                item["result"] = "CHALLENGE"
+            elif status == 403:
+                item["access_status"] = "접속 제한(HTTP 403)"
+                item["login_status"] = "판별 불가"
+                item["result"] = "BLOCKED"
+            elif status == 429:
+                item["access_status"] = "요청 제한(HTTP 429)"
+                item["login_status"] = "판별 불가"
+                item["result"] = "BLOCKED"
+            elif status is not None and 200 <= status < 400:
+                if any(marker.lower() in body.lower() for marker in LOGIN_IN):
+                    item["login_status"] = "로그인 상태로 보이는 표시 감지"
+                elif any(marker.lower() in body.lower() for marker in LOGIN_OUT):
+                    item["login_status"] = "로그인 여부 미확인(로그인 링크 노출)"
+                else:
+                    item["login_status"] = "판별 불가"
+                item["access_status"] = "성공"
+                item["result"] = "OK"
+            else:
+                item["access_status"] = "HTTP 응답 오류"
+                item["login_status"] = "판별 불가"
+                item["result"] = "FAIL"
             item["attempt"] = attempt
         except Exception as exc:
             item.update(
@@ -142,7 +166,7 @@ def main():
         encoding="utf-8",
     )
     passed = sum(site["result"] == "OK" for site in RESULTS)
-    print(f"SUMMARY: {passed}/{len(RESULTS)} sites accessible")
+    print(f"SUMMARY: {passed}/{len(RESULTS)} sites fully accessible")
     sys.exit(0 if passed == len(RESULTS) else 1)
 
 
