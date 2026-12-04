@@ -13,6 +13,7 @@ BOARD_URLS = {
 }
 
 LINFREE_ATTENDANCE_URL = "https://linfree.net/bbs/board.php?bo_table=attendance"
+LINFREE_ATTENDANCE_SEARCH_URL = "https://linfree.net/attendance"
 
 
 class PostSubmissionUncertain(RuntimeError):
@@ -657,7 +658,7 @@ def _linfree_attendance(page, username, log, wait_seconds=75, cancel_event=None)
     today = datetime.now().strftime("%Y-%m-%d")
     # Search by the exact member ID. The default attendance page only renders
     # a short first page of users, so scanning it can miss an already-attended account.
-    attendance_url = LINFREE_ATTENDANCE_URL + "?" + urlencode({
+    attendance_url = LINFREE_ATTENDANCE_SEARCH_URL + "?" + urlencode({
         "sca": "", "sfl": "mb_id,1", "stx": username
     })
     page.goto(attendance_url, wait_until="domcontentloaded", timeout=30000)
