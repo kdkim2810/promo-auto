@@ -345,6 +345,10 @@ class ImageConfirmDiscoveryTests(unittest.TestCase):
         def __init__(self, pages):
             self.pages = pages
 
+    def test_detects_open_uploader_dialog_before_more_toolbar_clicks(self):
+        page = self.Page([self.Frame(self.Controls([]))])
+        self.assertTrue(posting._uploader_dialog_visible(self.Context([page])))
+
     def test_finds_exact_confirm_button_in_separate_uploader_page(self):
         post_page = self.Page([self.Frame(self.Controls([]))])
         confirm = self.Control("확인")
