@@ -9,6 +9,14 @@ on:
       - "version.txt"
       - "requirements-desktop.txt"
       - ".github/workflows/build-desktop.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "desktop_app.py"
+      - "updater.py"
+      - "version.txt"
+      - "requirements-desktop.txt"
+      - ".github/workflows/build-desktop.yml"
   workflow_dispatch:
 
 permissions:
