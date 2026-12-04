@@ -282,7 +282,16 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log)
     image_attached = _attach_image(page, image_path, site)
     log(f"{site}: 홍보 이미지 첨부 확인 완료")
 
-    _human_checkpoint(page, checkpoint, site, "등록 전 봇 확인")
+    # Linfree's anti-bot/widget state settles more slowly than the other boards.
+    # Never treat a fixed short delay as proof; allow the page to settle, then
+    # explicitly pause for a human if its challenge is still present.
+    if site == "린프리":
+        page.wait_for_timeout(8000)
+        try:
+            page.wait_for_load_state("networkidle", timeout=8000)
+        except Exception:
+            pass
+    _human_checkpoint(page, checkpoint, site, "등록 전 봇 확인", timeout_seconds=240)
     submit = _submit_button(page)
     if submit is None:
         raise RuntimeError("게시글 등록 버튼을 찾지 못했습니다. 작성 화면에서 직접 확인이 필요합니다.")
