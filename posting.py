@@ -578,6 +578,27 @@ def _select_uami_category(page):
     return False
 
 
+
+def _uploader_dialog_visible(context):
+    """Detect the CHEditor photo dialog anywhere in the current browser context."""
+    for target_page in list(context.pages):
+        try:
+            if target_page.is_closed():
+                continue
+        except Exception:
+            continue
+        for frame in list(target_page.frames):
+            try:
+                body = re.sub(r"\\s+", " ", frame.locator("body").inner_text(timeout=500) or "")
+            except Exception:
+                continue
+            if "내 PC 사진 넣기" in body or (
+                "사진 추가" in body and "최대" in body and "사진" in body
+            ):
+                return True
+    return False
+
+
 def _find_image_confirm(context):
     """Find the confirmation action inside the active CHEditor photo dialog only."""
     for target_page in list(context.pages):
@@ -869,6 +890,14 @@ def _attach_image(page, image_path, site, log=None):
     seen = set()
     for frame in list(page.frames):
         for selector in selectors:
+            # A previous selector may have opened the uploader. Handle it before
+            # any further toolbar interaction can trigger page auto-scrolling.
+            if _uploader_dialog_visible(context):
+                upload_dialog_processed = True
+                confirmed = confirm_uploader_once()
+                if confirmed is True:
+                    return True
+                return report("사진 업로더가 열린 상태에서 확인 버튼을 처리하지 못해 중단함")
             try:
                 loc = frame.locator(selector)
                 for index in range(min(loc.count(), 12)):
@@ -921,6 +950,15 @@ def _attach_image(page, image_path, site, log=None):
                                 return True
                             if upload_dialog_processed:
                                 return report("사진 선택 후 확인 처리까지 진행했으나 에디터 첨부를 확인하지 못함")
+                        # If the CHEditor dialog is already open, never continue
+                        # probing toolbar selectors: each failed click can auto-scroll
+                        # the editor and leave the visible confirmation dialog untouched.
+                        if _uploader_dialog_visible(context):
+                            upload_dialog_processed = True
+                            confirmed = confirm_uploader_once()
+                            if confirmed is True:
+                                return True
+                            return report("사진 업로더가 열린 상태에서 확인 버튼을 처리하지 못해 중단함")
                         if upload_inputs(page, popup=False):
                             return True
                         if upload_dialog_processed:
