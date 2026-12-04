@@ -97,7 +97,7 @@ def _find_write_page(page, board_url):
             target_attr = (item.get_attribute("target") or "").lower()
         except Exception:
             target_attr = ""
-        if href and not href.lower().startswith("javascript:") and target_attr != "_blank":
+        if href and not href.lower().startswith(("javascript:", "#")) and target_attr != "_blank":
             page.goto(urljoin(page.url, href), wait_until="domcontentloaded", timeout=30000)
         else:
             try:
