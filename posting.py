@@ -103,7 +103,7 @@ def _find_write_page(page, board_url):
         if point_match:
             raise RuntimeError(
                 f"린프리 포인트 부족: 현재 {point_match.group(1)}P, 글쓰기 필요 {point_match.group(2)}P. "
-                f"출석은 저장했으며 오늘 재실행 시 60초 대기는 생략합니다."
+                f"출석은 저장했으며 300초 대기 완료 기록이 있을 때만 재실행 대기를 생략합니다."
             )
         raise RuntimeError(f"린프리 서버 응답: {message.strip()}")
 
@@ -180,7 +180,7 @@ def _find_write_page(page, board_url):
         if has_editor(page):
             return page
         try:
-            page_text = re.sub(r"\\s+", " ", page.locator("body").inner_text(timeout=1500) or "")
+            page_text = re.sub(r"\s+", " ", page.locator("body").inner_text(timeout=1500) or "")
         except Exception:
             page_text = ""
         if "로그인이 필요합니다" in page_text or page.locator('input[type="password"]:visible').count():
