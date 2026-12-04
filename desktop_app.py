@@ -469,10 +469,10 @@ class PromoAuto:
                     try:
                         command = self.commands.get(timeout=1)
                     except queue.Empty:
-                        if context.is_closed() or not context.pages:
+                        if page.is_closed():
                             break
                         continue
-                    if context.is_closed() or not context.pages:
+                    if page.is_closed():
                         break
                     if command in ("post_all", "retry_failed"):
                         if command == "post_all":
@@ -480,7 +480,7 @@ class PromoAuto:
                         else:
                             targets = [n for n, _ in SITES if self.post_results[n].get("status", "").startswith("실패")]
                         for name in targets:
-                            if context.is_closed() or not context.pages:
+                            if page.is_closed():
                                 break
                             self.post_results[name] = {"status": "등록 진행 중", "url": ""}
                             self._save_results()
