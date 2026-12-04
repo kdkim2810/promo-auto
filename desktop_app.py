@@ -724,6 +724,7 @@ class PromoAuto:
                 edge_candidates = [
                     Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe",
                     Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Microsoft/Edge/Application/msedge.exe",
+                    Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Microsoft/Edge/Application/msedge.exe",
                 ]
                 executable = next((x for x in edge_candidates if x.exists()), None)
                 if executable is None:
@@ -772,8 +773,8 @@ class PromoAuto:
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.verify_login_btn.configure(state="normal"))
 
-                self.set_status("Microsoft Edge 실행됨 | 매번 새 로그인 프로필 사용")
-                self.write_log("Microsoft Edge 일반 프로세스 실행 후 CDP 연결 | 임시 프로필 | 매 실행 시 신규 로그인")
+                self.set_status("Edge InPrivate 실행됨 | 확장 비활성화 | 신규 로그인")
+                self.write_log("Microsoft Edge InPrivate + 확장 비활성화 | 격리 임시 프로필 | 매 실행 시 신규 로그인")
                 while not browser_closed.is_set() and not self.stop_event.is_set():
                     try:
                         command = self.commands.get(timeout=0.5)
