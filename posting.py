@@ -837,7 +837,12 @@ def _attach_image(page, image_path, site, log=None):
     def confirm_uploader_once():
         """Click 확인 only after CHEditor explicitly reports at least one selected photo."""
         nonlocal upload_dialog_processed
-        if _uploader_selected_image_count(context) is None or _uploader_selected_image_count(context) < 1:
+        selected_count = _uploader_selected_image_count(context)
+        # CHEditor sometimes clears input.files after rendering the thumbnail.
+        # In that case the visible count is authoritative; otherwise accept a
+        # still-selected file input as proof that the user image was chosen.
+        has_selected_file = any(selected(candidate) for candidate in live_pages())
+        if (selected_count is None or selected_count < 1) and not has_selected_file:
             return None
         confirm_page = None
         confirm = None
@@ -1015,6 +1020,21 @@ def _attach_image(page, image_path, site, log=None):
                     )):
                         continue
                     try:
+                        # Before touching another toolbar candidate, check the
+                        # uploader's exact confirmation image in every iframe.
+                        # This prevents Playwright locator clicks from scrolling
+                        # the editor while the confirmation dialog is already open.
+                        exact_page, exact_button = _find_image_confirm(context)
+                        if exact_button is not None:
+                            confirmed = confirm_uploader_once()
+                            if confirmed is True:
+                                return True
+                            if confirmed is False:
+                                return report("사진 선택 후 UAMI 확인 버튼 클릭 또는 에디터 반영에 실패함")
+                            # The confirmation image exists but no selected file
+                            # can be proven; stop rather than clicking/scrolling
+                            # unrelated editor controls.
+                            return report("UAMI 확인 버튼은 찾았지만 선택된 사진을 확인하지 못함")
                         key = (frame.url, selector, index)
                         if key in seen:
                             continue
