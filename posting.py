@@ -1080,7 +1080,7 @@ def _linfree_attendance(page, username, log, wait_seconds=300, cancel_event=None
         and state.get("date") == today
     )
     if same_day_state and state.get("settled") is True:
-        log("린프리: 오늘 출석 및 대기 완료 기록 확인됨 · 60초 대기 생략")
+        log("린프리: 오늘 출석 및 대기 완료 기록 확인됨 · 300초 대기 생략")
         return
 
     # A previously completed attendance is already recorded by the server as
