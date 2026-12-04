@@ -943,6 +943,7 @@ class PromoAuto:
                     "about:blank"
                 ]
                 edge_process = subprocess.Popen(edge_args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.edge_process = edge_process
                 version_url = f"http://127.0.0.1:{debug_port}/json/version"
                 deadline = time.monotonic() + 25
                 while time.monotonic() < deadline:
