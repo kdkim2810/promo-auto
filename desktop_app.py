@@ -182,9 +182,9 @@ class PromoAuto:
         return answer["ok"]
 
     def uami_greeting_checkpoint(self, page):
-        # Send the three required greetings through the left-side chat widget.
+        # The site requires three messages in the left-side homepage chat before posting.
         page.goto("https://uami7.net/", wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(3500)
+        page.wait_for_timeout(2500)
         self.close_site_popups(page)
         messages = ("안녕하세요!", "반갑습니다.", "좋은 하루 보내세요!")
         finder = r"""() => {
@@ -196,7 +196,7 @@ class PromoAuto:
             const path = el => {
                 const parts = [];
                 let node = el;
-                while (node && node.nodeType === 1 && parts.length < 8) {
+                while (node && node.nodeType === 1 && parts.length < 9) {
                     if (node.id) { parts.unshift('#' + CSS.escape(node.id)); break; }
                     let n = 1, sib = node;
                     while ((sib = sib.previousElementSibling)) if (sib.tagName === node.tagName) n++;
@@ -206,17 +206,19 @@ class PromoAuto:
                 return parts.join(' > ');
             };
             const candidates = Array.from(document.querySelectorAll(
-                'textarea,input:not([type]),input[type="text"],input[type="search"],[contenteditable="true"],[role="textbox"]'
+                'textarea,input:not([type]),input[type="text"],input[type="search"],' +
+                '[contenteditable="true"],[role="textbox"],[data-placeholder]'
             ));
             for (const el of candidates) {
                 if (!visible(el) || el.disabled || el.readOnly) continue;
                 const rect = el.getBoundingClientRect();
-                if (rect.left > innerWidth * 0.55 || rect.width > innerWidth * 0.7) continue;
+                if (rect.left > innerWidth * 0.58 || rect.width > innerWidth * 0.72) continue;
                 const hint = ((el.getAttribute('placeholder') || '') + ' ' +
                     (el.getAttribute('aria-label') || '') + ' ' +
-                    (el.getAttribute('title') || '')).toLowerCase();
+                    (el.getAttribute('title') || '') + ' ' +
+                    (el.getAttribute('data-placeholder') || '')).toLowerCase();
                 let parent = el.parentElement, container = null;
-                for (let depth = 0; parent && depth < 9; depth++, parent = parent.parentElement) {
+                for (let depth = 0; parent && depth < 10; depth++, parent = parent.parentElement) {
                     const meta = ((parent.id || '') + ' ' + (parent.className || '') + ' ' +
                         (parent.getAttribute('aria-label') || '')).toString().toLowerCase();
                     if (/(chat|talk|message|messenger|msg|채팅|대화|메시지)/i.test(meta) ||
@@ -226,14 +228,24 @@ class PromoAuto:
                 const buttons = Array.from(container.querySelectorAll(
                     'button,a,[role="button"],input[type="button"],input[type="submit"]'
                 ));
-                const send = buttons.find(b => visible(b) &&
+                let send = buttons.find(btn => visible(btn) &&
                     /(전송|보내기|send|입력|등록)/i.test(
-                        ((b.innerText || '') + ' ' + (b.value || '') + ' ' +
-                         (b.getAttribute('aria-label') || '') + ' ' + (b.title || '')).trim()
+                        ((btn.innerText || '') + ' ' + (btn.value || '') + ' ' +
+                         (btn.getAttribute('aria-label') || '') + ' ' + (btn.title || '')).trim()
                     ));
+                if (!send) {
+                    const form = el.closest('form') || container.querySelector('form');
+                    if (form) send = form.querySelector('button[type="submit"],input[type="submit"]');
+                }
+                const existingText = container.innerText || '';
+                const messageNodes = container.querySelectorAll(
+                    '[class*="message"],[class*="chat-item"],[class*="msg"],li'
+                );
                 return {
                     input: path(el), container: path(container),
-                    send: send ? path(send) : null,
+                    send: send && visible(send) ? path(send) : null,
+                    existingText,
+                    messageCount: messageNodes.length,
                     hint, tag: el.tagName.toLowerCase()
                 };
             }
@@ -251,27 +263,48 @@ class PromoAuto:
                 except Exception:
                     continue
             if not target:
-                raise RuntimeError("UAMI7: 좌측 채팅 입력란을 자동으로 찾지 못했습니다. 채팅 UI 구조를 확인해야 게시할 수 있습니다.")
+                raise RuntimeError(
+                    "UAMI7: 좌측 채팅 입력란을 찾지 못했습니다. 채팅창이 로드되지 않았거나 로그인 상태가 아닙니다."
+                )
             field = target_frame.locator(target["input"]).first
             if not field.count() or not field.is_visible() or not field.is_editable():
-                raise RuntimeError("UAMI7: 채팅 입력란을 찾았지만 입력할 수 없는 상태입니다.")
+                raise RuntimeError("UAMI7: 좌측 채팅 입력란은 찾았지만 입력할 수 없는 상태입니다.")
+            before_count = (target.get("existingText") or "").count(message)
+            before_nodes = int(target.get("messageCount") or 0)
             field.fill(message, timeout=5000)
             if target.get("send"):
                 send = target_frame.locator(target["send"]).first
                 if not send.count() or not send.is_visible() or not send.is_enabled():
-                    raise RuntimeError("UAMI7: 채팅 전송 버튼을 찾았지만 사용할 수 없습니다.")
+                    raise RuntimeError("UAMI7: 채팅 전송 버튼이 비활성 상태입니다.")
                 send.click(timeout=5000)
             else:
                 field.press("Enter", timeout=5000)
-            page.wait_for_timeout(1600)
-            try:
-                container_text = target_frame.locator(target["container"]).inner_text(timeout=2000)
-            except Exception:
-                container_text = ""
-            if message not in container_text:
-                raise RuntimeError(f"UAMI7: 채팅 {index}/3회 전송 여부를 화면에서 확인하지 못했습니다. 게시판 이동을 중단합니다.")
-            self.write_log(f"UAMI7: 좌측 채팅 인사 {index}/3회 전송 확인")
-        self.write_log("UAMI7: 좌측 채팅 인사 3회 자동 전송 및 화면 확인 완료")
+
+            # Wait for the chat widget to render the sent message. Never assume
+            # that filling the textbox means the message was actually delivered.
+            delivered = False
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                try:
+                    container = target_frame.locator(target["container"])
+                    text = container.inner_text(timeout=1200) or ""
+                    nodes = container.locator(
+                        '[class*="message"],[class*="chat-item"],[class*="msg"],li'
+                    ).count()
+                    if text.count(message) > before_count or nodes > before_nodes:
+                        if message in text:
+                            delivered = True
+                            break
+                except Exception:
+                    pass
+                page.wait_for_timeout(500)
+            if not delivered:
+                raise RuntimeError(
+                    f"UAMI7: 채팅 {index}/3회 전송 후 화면 반영을 확인하지 못했습니다. 게시판으로 이동하지 않습니다."
+                )
+            self.write_log(f"UAMI7: 좌측 채팅 인사 {index}/3회 실제 표시 확인")
+            page.wait_for_timeout(700)
+        self.write_log("UAMI7: 좌측 채팅 인사 3회 전송 및 화면 반영 확인 완료")
 
     def login_checkpoint(self, site, url):
         event = threading.Event()
