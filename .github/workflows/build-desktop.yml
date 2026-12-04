@@ -37,7 +37,6 @@ jobs:
           $source = Get-Content $path -Raw
           $source = [regex]::Replace($source, 'APP_VERSION = "[^"]+"', "APP_VERSION = `"$version`"")
           Set-Content -Path $path -Value $source -Encoding utf8
-
       - name: Install build dependencies
         run: |
           python -m pip install --upgrade pip
@@ -49,10 +48,13 @@ jobs:
         run: |
           $file = Get-Item "dist/promo-auto.exe"
           $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
+          $version = "${{ steps.version.outputs.version }}"
           $manifest = @{
-            version = "${{ steps.version.outputs.version }}"
-            file_name = "promo-auto.exe"
-            download_url = "https://github.com/kdkim2810/wow-inven-notifier/releases/download/promo-v${{ steps.version.outputs.version }}/promo-auto.exe"
+            schema = 1
+            channel = "stable"
+            kind = "onefile"
+            version = $version
+            url = "https://github.com/kdkim2810/WowInvenSearch-releases/releases/download/promo-v$version/promo-auto.exe"
             sha256 = $hash
             size = $file.Length
           } | ConvertTo-Json -Depth 4
@@ -66,16 +68,25 @@ jobs:
             dist/update.json
           if-no-files-found: error
           retention-days: 30
-      - name: Publish public release
+      - name: Publish binary-only prerelease to existing distribution repository
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.PROMO_RELEASES_TOKEN }}
+          GH_TOKEN: ${{ secrets.UPDATE_RELEASE_TOKEN }}
+          PUBLIC_UPDATE_REPO: ${{ vars.PUBLIC_UPDATE_REPO }}
         run: |
-          if (-not $env:GH_TOKEN) { throw "PROMO_RELEASES_TOKEN secret is required to publish to wow-inven-notifier." }
+          if (-not $env:GH_TOKEN) { throw "UPDATE_RELEASE_TOKEN secret is required." }
+          $expectedRepo = "kdkim2810/WowInvenSearch-releases"
+          if ($env:PUBLIC_UPDATE_REPO -ne $expectedRepo) { throw "PUBLIC_UPDATE_REPO must equal $expectedRepo." }
+          $repoInfo = gh repo view $expectedRepo --json isPrivate,nameWithOwner | ConvertFrom-Json
+          if ($repoInfo.isPrivate -or $repoInfo.nameWithOwner -ne $expectedRepo) { throw "Distribution repository must be the exact public repository." }
           $tag = "promo-v${{ steps.version.outputs.version }}"
-          gh release view $tag --repo kdkim2810/wow-inven-notifier *> $null
+          gh release view $tag --repo $expectedRepo --json isDraft,isPrerelease *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag dist/promo-auto.exe dist/update.json --repo kdkim2810/wow-inven-notifier --clobber
+            $existing = gh release view $tag --repo $expectedRepo --json isDraft,isPrerelease | ConvertFrom-Json
+            if (-not $existing.isDraft -or -not $existing.isPrerelease) { throw "Release tag already published; bump version instead of overwriting." }
+            gh release upload $tag dist/promo-auto.exe dist/update.json --repo $expectedRepo --clobber
           } else {
-            gh release create $tag dist/promo-auto.exe dist/update.json --repo kdkim2810/wow-inven-notifier --title "Promo Auto v${{ steps.version.outputs.version }}" --notes "Promo Auto Windows executable. This release contains binaries and update metadata only."
+            gh release create $tag --repo $expectedRepo --draft --prerelease --title "Promo Auto $tag" --notes "Promo Auto Windows ONEFILE binary and update manifest. Source remains private."
+            gh release upload $tag dist/promo-auto.exe dist/update.json --repo $expectedRepo
           }
+          gh release edit $tag --repo $expectedRepo --draft=false
