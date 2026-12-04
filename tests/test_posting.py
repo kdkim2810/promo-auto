@@ -208,7 +208,7 @@ class LinfreeAttendanceTests(unittest.TestCase):
             )
             self.assertEqual(page.clicked, 1)
             saved = json.loads(state_path.read_text(encoding="utf-8"))
-            self.assertEqual(saved["schema"], 2)
+            self.assertEqual(saved["schema"], 3)
 
     def test_does_not_post_if_attendance_credit_cannot_be_verified(self):
         page = FakePage(attended=False, mark_attended=False)
