@@ -609,12 +609,12 @@ def _uploader_selected_image_count(context):
             continue
         for frame in list(target_page.frames):
             try:
-                body = re.sub(r"\\s+", " ", frame.locator("body").inner_text(timeout=500) or "")
+                body = re.sub(r"\s+", " ", frame.locator("body").inner_text(timeout=500) or "")
             except Exception:
                 continue
             if "내 PC 사진 넣기" not in body and not ("사진 추가" in body and "최대" in body):
                 continue
-            match = re.search(r"(\\d+)\\s*장\\s*/\\s*최대\\s*\\d+\\s*장", body)
+            match = re.search(r"(\d+)\s*장\s*/\s*최대\s*\d+\s*장", body)
             if match:
                 return int(match.group(1))
     return None
@@ -630,7 +630,7 @@ def _select_file_in_open_uploader(page, image):
                     item = controls.nth(index)
                     if not _visible(item) or not item.is_enabled():
                         continue
-                    label = re.sub(r"\\s+", "", " ".join(filter(None, (
+                    label = re.sub(r"\s+", "", " ".join(filter(None, (
                         item.inner_text(timeout=200), item.get_attribute("aria-label"),
                         item.get_attribute("title"), item.get_attribute("alt")
                     ))))
