@@ -859,6 +859,8 @@ class PromoAuto:
                                 if diagnostic:
                                     self.write_log(f"{name} 진단 파일 저장: {diagnostic}")
                             self._save_results()
+                        if self.stop_event.is_set() or self.closing:
+                            break
                         self.set_status("게시 작업 종료 | 사이트별 URL/실패 상태를 확인하세요.")
                         summary = []
                         for idx, (site_name, _) in enumerate(SITES, 1):
