@@ -73,11 +73,56 @@ def _visible(locator):
 
 def _find_write_page(page, board_url):
     page.goto(board_url, wait_until="domcontentloaded", timeout=30000)
-    page.wait_for_timeout(1800)
+    page.wait_for_timeout(900)
     try:
-        page.wait_for_load_state("networkidle", timeout=6000)
+        page.wait_for_load_state("networkidle", timeout=2500)
     except Exception:
         pass
+
+    subject_selector = (
+        'input[name="wr_subject"], input#wr_subject, '
+        'input[name="subject"], input[name="title"]'
+    )
+
+    def has_editor(target):
+        try:
+            return target.locator(subject_selector).count() > 0
+        except Exception:
+            return False
+
+    def activate(item, href=None):
+        target = page
+        try:
+            target_attr = (item.get_attribute("target") or "").lower()
+        except Exception:
+            target_attr = ""
+        if href and not href.lower().startswith("javascript:") and target_attr != "_blank":
+            page.goto(urljoin(page.url, href), wait_until="domcontentloaded", timeout=30000)
+        else:
+            try:
+                with page.expect_popup(timeout=1200) as popup_info:
+                    item.click(timeout=5000)
+                target = popup_info.value
+                try:
+                    target.wait_for_load_state("domcontentloaded", timeout=12000)
+                except Exception:
+                    pass
+            except Exception:
+                item.click(timeout=5000)
+                target = page
+        try:
+            target.wait_for_load_state("domcontentloaded", timeout=8000)
+        except Exception:
+            pass
+        try:
+            target.locator(subject_selector).first.wait_for(state="visible", timeout=10000)
+        except Exception:
+            target.wait_for_timeout(1000)
+        return target
+
+    if has_editor(page):
+        return page
+
     selectors = [
         '#bo_list .btn_bo_user a', '.btn_bo_user a', 'a.btn_write',
         'a#btn_write', 'button#btn_write', '.btn_write a',
@@ -85,34 +130,38 @@ def _find_write_page(page, board_url):
         'a[aria-label*="글쓰기"]', 'button[aria-label*="글쓰기"]',
         'a:has-text("글쓰기")', 'button:has-text("글쓰기")',
         'input[type="button"][value*="글쓰기"]',
-        'a:has-text("쓰기")', 'button:has-text("쓰기")',
+        'a:has-text("글 작성")', 'button:has-text("글 작성")',
+        'a:has-text("새 글")', 'button:has-text("새 글")',
         'a[href*="write.php"]', 'a[href*="mode=write"]',
-        'a[onclick*="write"]'
+        'a[onclick*="write"]', 'button[onclick*="write"]'
     ]
+    attempted = set()
     for selector in selectors:
-        loc = page.locator(selector)
-        for i in range(min(loc.count(), 15)):
-            item = loc.nth(i)
-            if not _visible(item):
-                continue
-            href = item.get_attribute("href")
-            try:
-                if href and href.startswith("javascript:"):
-                    item.click(timeout=5000)
-                elif href:
-                    page.goto(urljoin(page.url, href), wait_until="domcontentloaded", timeout=30000)
-                else:
-                    item.click(timeout=5000)
-                page.wait_for_timeout(1300)
-                if page.locator('input[name="wr_subject"], input#wr_subject, input[name="subject"], input[name="title"]').count():
-                    return
-                if "write" in page.url.lower() or "mode=write" in page.url.lower():
-                    return
-            except Exception:
-                continue
+        try:
+            loc = page.locator(selector)
+            for index in range(min(loc.count(), 20)):
+                item = loc.nth(index)
+                if not _visible(item):
+                    continue
+                href = item.get_attribute("href") or ""
+                key = (selector, index, href)
+                if key in attempted:
+                    continue
+                attempted.add(key)
+                try:
+                    candidate = activate(item, href)
+                    if has_editor(candidate):
+                        return candidate
+                except Exception:
+                    continue
+        except Exception:
+            continue
+
+    # Skin-specific controls may have no visible text but expose a useful
+    # title, aria-label, class, href or onclick value.
     controls = page.locator('a,button,input[type="button"],input[type="submit"],[role="button"]')
-    for i in range(min(controls.count(), 250)):
-        item = controls.nth(i)
+    for index in range(min(controls.count(), 350)):
+        item = controls.nth(index)
         if not _visible(item):
             continue
         try:
@@ -120,20 +169,25 @@ def _find_write_page(page, board_url):
                 item.inner_text(), item.get_attribute("value"), item.get_attribute("title"),
                 item.get_attribute("aria-label"), item.get_attribute("class"),
                 item.get_attribute("href"), item.get_attribute("onclick")
-            ])).strip().lower()
+            ])).strip().casefold()
         except Exception:
             label = ""
-        if any(word in label for word in ("글쓰기", "글 작성", "게시글 작성", "btn_write", "write.php", "mode=write")):
-            href = item.get_attribute("href")
-            if href and not href.startswith("javascript:"):
-                page.goto(urljoin(page.url, href), wait_until="domcontentloaded", timeout=30000)
-            else:
-                item.click(timeout=5000)
-            page.wait_for_timeout(1300)
-            if page.locator('input[name="wr_subject"], input#wr_subject, input[name="subject"], input[name="title"]').count():
-                return
-    raise RuntimeError(f"게시판 글쓰기 버튼을 찾지 못했습니다. 현재 URL: {page.url} | 페이지 제목: {page.title()}")
+        if not any(word in label for word in (
+            "글쓰기", "글 작성", "게시글 작성", "새 글", "새글", "글 등록",
+            "게시글 등록", "btn_write", "write.php", "mode=write", "write"
+        )):
+            continue
+        try:
+            candidate = activate(item, item.get_attribute("href") or "")
+            if has_editor(candidate):
+                return candidate
+        except Exception:
+            continue
 
+    raise RuntimeError(
+        f"게시판 글쓰기 버튼을 찾지 못했거나 작성 화면을 열지 못했습니다. "
+        f"현재 URL: {page.url} | 페이지 제목: {page.title()}"
+    )
 
 def _fill_first(page, selectors, value):
     for selector in selectors:
@@ -710,7 +764,7 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
             except Exception:
                 pass
         page.on("popup", close_external_ad_popup)
-    _find_write_page(page, board_url)
+    page = _find_write_page(page, board_url)
     if site == "UAMI7" and not _select_uami_category(page):
         raise RuntimeError("UAMI7: 분류에서 '기타'를 선택하지 못했습니다. 임의 분류로 게시하지 않습니다.")
     if not _fill_first(page, [
