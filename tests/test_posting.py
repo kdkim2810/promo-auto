@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime
+from unittest.mock import patch
 
 import posting
 
@@ -97,6 +98,7 @@ class FakePage:
         self.attended = attended
         self.board_date = board_date or datetime.now().strftime("%Y-%m-%d")
         self.waits = []
+        self.clock = 0.0
         self.visited = []
         self.clicked = 0
         self.button = FakeButton(self, mark_attended=mark_attended)
@@ -106,6 +108,7 @@ class FakePage:
 
     def wait_for_timeout(self, milliseconds):
         self.waits.append(milliseconds)
+        self.clock += milliseconds / 1000.0
 
     def wait_for_load_state(self, *args, **kwargs):
         pass
@@ -144,7 +147,8 @@ class LinfreeAttendanceTests(unittest.TestCase):
     def test_clicks_attendance_and_waits_full_settlement_window(self):
         page = FakePage(attended=False)
         logs = []
-        posting._linfree_attendance(page, "testuser", logs.append, wait_seconds=75)
+        with patch("posting.time.monotonic", side_effect=lambda: page.clock):
+            posting._linfree_attendance(page, "testuser", logs.append, wait_seconds=75)
         self.assertEqual(page.clicked, 1)
         self.assertTrue(page.visited[0].startswith(posting.LINFREE_ATTENDANCE_SEARCH_URL + "?"))
         self.assertIn("stx=testuser", page.visited[0])
@@ -155,7 +159,8 @@ class LinfreeAttendanceTests(unittest.TestCase):
     def test_existing_attendance_still_waits_before_posting(self):
         page = FakePage(attended=True)
         logs = []
-        posting._linfree_attendance(page, "testuser", logs.append, wait_seconds=75)
+        with patch("posting.time.monotonic", side_effect=lambda: page.clock):
+            posting._linfree_attendance(page, "testuser", logs.append, wait_seconds=75)
         self.assertEqual(page.clicked, 0)
         self.assertGreaterEqual(sum(page.waits), 75_000)
         self.assertTrue(any("오늘 날짜의 계정별 출석" in item for item in logs))
