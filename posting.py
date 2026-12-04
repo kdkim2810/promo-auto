@@ -223,11 +223,11 @@ def _captcha_satisfied(page):
     return False
 
 
-def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240):
+def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240, force_manual=False):
     if not _captcha_visible(page):
         return
     deadline = time.monotonic() + timeout_seconds
-    prompt_after = 70
+    prompt_after = 10 if force_manual else 70
     prompted = False
     while time.monotonic() < deadline:
         if page.is_closed():
@@ -245,9 +245,10 @@ def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240):
         # This avoids waiting for an iframe to disappear when its success state
         # is represented only by a provider-side callback.
         if elapsed >= prompt_after:
-            submit = _submit_button(page)
-            if submit is not None and submit.is_enabled():
-                return
+            if not force_manual:
+                submit = _submit_button(page)
+                if submit is not None and submit.is_enabled():
+                    return
             if not prompted:
                 if not checkpoint(site, stage, page.url):
                     raise RuntimeError("사용자 인증 대기 중 작업이 취소되었습니다.")
@@ -584,12 +585,17 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
     submit.click(timeout=8000)
     page.wait_for_timeout(1200)
     if _captcha_visible(page):
-        _human_checkpoint(page, checkpoint, site, "등록 후 봇 확인", timeout_seconds=240)
+        page.wait_for_timeout(3500)
         if page.locator('input[name="wr_subject"], input#wr_subject').count():
-            submit = _submit_button(page)
-            if submit:
-                submit.click(timeout=8000)
-                page.wait_for_timeout(2500)
+            _human_checkpoint(
+                page, checkpoint, site, "등록 후 봇 확인",
+                timeout_seconds=180, force_manual=True
+            )
+            if page.locator('input[name="wr_subject"], input#wr_subject').count():
+                submit = _submit_button(page)
+                if submit:
+                    submit.click(timeout=8000)
+                    page.wait_for_timeout(2500)
 
     result_url = _verify_post(page, title, board_url)
     if not result_url:
