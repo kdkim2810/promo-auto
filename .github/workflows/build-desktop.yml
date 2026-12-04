@@ -92,11 +92,12 @@ jobs:
           $tag = "promo-v${{ steps.version.outputs.version }}"
           gh release view $tag --repo $expectedRepo --json isDraft,isPrerelease *> $null
           if ($LASTEXITCODE -eq 0) {
-            $existing = gh release view $tag --repo $expectedRepo --json isDraft,isPrerelease | ConvertFrom-Json
-            if (-not $existing.isDraft -or -not $existing.isPrerelease) { throw "Release tag already published; bump version instead of overwriting." }
+            $existing = gh release view $tag --repo $expectedRepo --json isPrerelease | ConvertFrom-Json
+            if (-not $existing.isPrerelease) { throw "Existing release is not marked as a prerelease." }
             gh release upload $tag dist/promo-auto.exe dist/update.json --repo $expectedRepo --clobber
           } else {
             gh release create $tag --repo $expectedRepo --draft --prerelease --title "Promo Auto $tag" --notes "Promo Auto Windows ONEFILE binary and update manifest. Source remains private."
             gh release upload $tag dist/promo-auto.exe dist/update.json --repo $expectedRepo
           }
+          if ($LASTEXITCODE -ne 0) { throw "Failed to upload release assets." }
           gh release edit $tag --repo $expectedRepo --draft=false
