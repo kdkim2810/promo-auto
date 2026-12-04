@@ -216,7 +216,7 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log)
             chosen.set_input_files(image_path, timeout=8000)
             image_attached = True
     if image_path and not image_attached:
-        raise RuntimeError("이 게시판에서 이미지 첨부 입력란을 찾지 못했습니다. 이미지 없이 등록하지 않았습니다.")
+        log(f"{site}: 첨부 가능한 파일 입력란이 없어 배너 첨부를 건너뜁니다.")
 
     _human_checkpoint(page, checkpoint, site, "등록 전 봇 확인")
     submit = _submit_button(page)
