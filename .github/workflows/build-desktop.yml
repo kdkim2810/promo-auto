@@ -41,9 +41,9 @@ jobs:
           $file = Get-Item "dist/promo-auto.exe"
           $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
           $manifest = @{
-            version = "\${{ steps.version.outputs.version }}"
+            version = "${{ steps.version.outputs.version }}"
             file_name = "promo-auto.exe"
-            download_url = "https://github.com/kdkim2810/wow-inven-notifier/releases/download/promo-v\${{ steps.version.outputs.version }}/promo-auto.exe"
+            download_url = "https://github.com/kdkim2810/wow-inven-notifier/releases/download/promo-v${{ steps.version.outputs.version }}/promo-auto.exe"
             sha256 = $hash
             size = $file.Length
           } | ConvertTo-Json -Depth 4
@@ -51,7 +51,7 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: promo-auto-v\${{ steps.version.outputs.version }}
+          name: promo-auto-v${{ steps.version.outputs.version }}
           path: |
             dist/promo-auto.exe
             dist/update.json
@@ -60,7 +60,7 @@ jobs:
       - name: Publish public release
         shell: pwsh
         env:
-          GH_TOKEN: \${{ secrets.PROMO_RELEASES_TOKEN }}
+          GH_TOKEN: ${{ secrets.PROMO_RELEASES_TOKEN }}
         run: |
           if (-not $env:GH_TOKEN) { throw "PROMO_RELEASES_TOKEN secret is required to publish to wow-inven-notifier." }
-          gh release create "promo-v\${{ steps.version.outputs.version }}" dist/promo-auto.exe dist/update.json --repo kdkim2810/wow-inven-notifier --title "Promo Auto v\${{ steps.version.outputs.version }}" --notes "Promo Auto Windows executable. This release contains binaries and update metadata only."
+          gh release create "promo-v${{ steps.version.outputs.version }}" dist/promo-auto.exe dist/update.json --repo kdkim2810/wow-inven-notifier --title "Promo Auto v${{ steps.version.outputs.version }}" --notes "Promo Auto Windows executable. This release contains binaries and update metadata only."
