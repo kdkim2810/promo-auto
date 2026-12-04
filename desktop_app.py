@@ -180,39 +180,30 @@ class PromoAuto:
 
     def uami_greeting_checkpoint(self, page):
         # UAMI requires three separate greetings in its homepage chat before posting.
-        marker = "채창에 인사합시다"
         try:
             body = page.locator("body").inner_text(timeout=5000)
         except Exception:
             body = ""
-        if marker not in body:
+        if "채창에 인사합시다" not in body and "채팅창에 인사합시다" not in body:
             return
         event = threading.Event()
         answer = {"ok": False}
         def ask():
             answer["ok"] = messagebox.askokcancel(
                 "UAMI7 사전 조건",
-                "UAMI7 메인 화면의 채팅창에서 서로 다른 인사 메시지를 3회 직접 보내세요.\n"
-                "전송이 끝나면 확인을 누르세요. 자동으로 채팅 메시지를 보내지는 않습니다."
+                "UAMI7 메인 화면의 채팅창에서 인사 메시지를 3회 직접 보내세요.\n"
+                "전송을 마친 뒤 확인을 누르면 게시판으로 이동합니다.\n"
+                "채팅 메시지는 자동 전송하지 않습니다."
             )
             event.set()
         self.root.after(0, ask)
         event.wait()
         if not answer["ok"]:
             raise RuntimeError("UAMI7 채팅 인사 단계가 취소되었습니다.")
-        deadline = time.monotonic() + 90
-        while time.monotonic() < deadline:
-            if page.is_closed():
-                raise RuntimeError("UAMI7 인사 확인 중 브라우저가 종료되었습니다.")
-            try:
-                body = page.locator("body").inner_text(timeout=3000)
-            except Exception:
-                body = ""
-            if marker not in body:
-                self.write_log("UAMI7: 메인 화면 채팅 인사 조건 해제 확인")
-                return
-            page.wait_for_timeout(1000)
-        raise TimeoutError("UAMI7 채팅 인사 3회 조건이 해제되지 않았습니다. 게시를 진행하지 않습니다.")
+        if page.is_closed():
+            raise RuntimeError("UAMI7 인사 단계에서 브라우저가 종료되었습니다.")
+        page.wait_for_timeout(2500)
+        self.write_log("UAMI7: 사용자가 메인 화면 채팅 인사 3회 완료를 확인")
 
     def login_checkpoint(self, site, url):
         event = threading.Event()
