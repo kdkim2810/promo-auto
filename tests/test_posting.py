@@ -132,6 +132,10 @@ class FakePage:
 
 
 class LinfreeAttendanceTests(unittest.TestCase):
+    def test_posting_uses_exactly_sixty_seconds_after_attendance(self):
+        import inspect
+        self.assertEqual(inspect.signature(posting._linfree_attendance).parameters["wait_seconds"].default, 60)
+
     def test_requires_saved_username_before_navigation(self):
         page = FakePage()
         with self.assertRaisesRegex(RuntimeError, "계정 아이디"):
@@ -241,6 +245,61 @@ class ManualCaptchaHandoffTests(unittest.TestCase):
 
         self.assertEqual(len(checkpoint_calls), 1)
         self.assertIn(1200, page.waits)
+
+
+
+
+class FakePostLink:
+    def __init__(self, text, href):
+        self._text, self._href = text, href
+
+    def inner_text(self, timeout=None):
+        return self._text
+
+    def get_attribute(self, name):
+        return self._href if name == "href" else None
+
+
+class FakePostLinks:
+    def __init__(self, links):
+        self.links = links
+
+    def count(self):
+        return len(self.links)
+
+    def nth(self, index):
+        return self.links[index]
+
+
+class FakePostPage:
+    def __init__(self, links):
+        self.url = "https://oraksil.cc/bbs/board.php?bo_table=etc"
+        self.links = FakePostLinks(links)
+
+    def is_closed(self):
+        return False
+
+    def locator(self, selector):
+        if selector == "body":
+            return FakeBody("")
+        if selector == 'a[href*="wr_id="], a[href*="/"]':
+            return self.links
+        raise AssertionError(selector)
+
+    def wait_for_timeout(self, milliseconds):
+        pass
+
+
+class PostVerificationTests(unittest.TestCase):
+    def test_finds_new_post_link_when_board_url_does_not_change(self):
+        title = "Promo test title"
+        page = FakePostPage([
+            FakePostLink(title, "board.php?bo_table=etc&wr_id=512447")
+        ])
+        self.assertEqual(
+            posting._verify_post(page, title, page.url, timeout_seconds=1),
+            "https://oraksil.cc/bbs/board.php?bo_table=etc&wr_id=512447"
+        )
 
 
 if __name__ == "__main__":
