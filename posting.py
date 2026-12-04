@@ -653,33 +653,42 @@ def _select_file_in_open_uploader(page, image):
 
 
 def _find_image_confirm(context):
-    """Find the confirmation action inside the active CHEditor photo dialog only."""
+    """Find UAMI's exact CHEditor confirmation image in its owning iframe."""
+    exact_selectors = (
+        '#buttonWrapper > img:nth-child(1)',
+        'img.button[src="https://uami7.net/plugin/editor/cheditor5/icons/button/submit.gif"]',
+        'xpath=//*[@id="buttonWrapper"]/img[1]',
+        'xpath=/html/body/div[1]/div[3]/img[1]',
+    )
+
     for target_page in list(context.pages):
         try:
             if target_page.is_closed():
                 continue
         except Exception:
             continue
+        # Each selector is evaluated against each frame's own document.
+        # Do not call scroll_into_view_if_needed(), locator.click(), or any
+        # coordinate-based action for UAMI: the exact DOM element is clicked
+        # once by confirm_uploader_once() via element.click().
+        for frame in list(target_page.frames):
+            for exact_selector in exact_selectors:
+                try:
+                    exact_confirm = frame.locator(exact_selector).first
+                    if exact_confirm.count() and exact_confirm.is_visible():
+                        return target_page, exact_confirm
+                except Exception:
+                    continue
+
+        # Non-UAMI CHEditor fallback: only inspect frames that identify the
+        # photo uploader. Keep this separate from the exact UAMI selectors.
         for frame in list(target_page.frames):
             try:
-                body_text = re.sub(r"\s+", " ", frame.locator("body").inner_text(timeout=500) or "")
+                body_text = re.sub(r"\\s+", " ", frame.locator("body").inner_text(timeout=500) or "")
             except Exception:
                 continue
             if "내 PC 사진 넣기" not in body_text and not ("사진 추가" in body_text and "최대" in body_text):
                 continue
-            # UAMI CHEditor5 confirmation image: use the exact XPath supplied
-            # from the live dialog. Return it without clicking; the caller
-            # performs exactly one DOM click, avoiding Playwright auto-scroll.
-            for exact_selector in (
-                "xpath=/html/body/div[1]/div[3]/img[1]",
-                'img.button[src="https://uami7.net/plugin/editor/cheditor5/icons/button/submit.gif"]',
-            ):
-                try:
-                    exact_confirm = frame.locator(exact_selector)
-                    if exact_confirm.count() and exact_confirm.first.is_visible():
-                        return target_page, exact_confirm.first
-                except Exception:
-                    continue
             for selector in ('button', 'input[type="button"]', 'input[type="submit"]', '[role="button"]', 'a', '[onclick]'):
                 try:
                     controls = frame.locator(selector)
@@ -688,12 +697,10 @@ def _find_image_confirm(context):
                         if not _visible(item) or not item.is_enabled():
                             continue
                         label = " ".join(filter(None, [item.inner_text(timeout=200), item.get_attribute("value"), item.get_attribute("aria-label"), item.get_attribute("title"), item.get_attribute("alt")]))
-                        if re.sub(r"\s+", "", label).casefold() == "확인":
+                        if re.sub(r"\\s+", "", label).casefold() == "확인":
                             return target_page, item
                 except Exception:
                     continue
-            # CHEditor5 legacy action images: scope to dialog footer and never
-            # inspect arbitrary thumbnails or use an image's ordinal position.
             try:
                 images = frame.locator("img.button")
                 candidates = []
@@ -704,7 +711,7 @@ def _find_image_confirm(context):
                     info = item.evaluate("""el => {
                       const r=el.getBoundingClientRect();
                       const nodes=[...document.querySelectorAll('body *')].filter(n=>{
-                        const t=(n.innerText||'').replace(/\s+/g,' ');
+                        const t=(n.innerText||'').replace(/\\s+/g,' ');
                         const b=n.getBoundingClientRect();
                         return t.includes('내 PC 사진 넣기') && b.width>500 && b.height>250 &&
                                b.width<innerWidth && b.height<innerHeight;
