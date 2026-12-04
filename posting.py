@@ -1193,7 +1193,7 @@ def _linfree_attendance(page, username, log, wait_seconds=300, cancel_event=None
         try:
             state_file.parent.mkdir(parents=True, exist_ok=True)
             payload = {
-                "schema": 2, "username": username, "date": today,
+                "schema": 3, "username": username, "date": today,
                 "confirmed_at": confirmed_at, "settled": bool(settled),
                 "updated_at": time.time()
             }
@@ -1243,7 +1243,7 @@ def _linfree_attendance(page, username, log, wait_seconds=300, cancel_event=None
         raise RuntimeError("린프리: 오늘 출석 여부가 확인되지 않아 게시를 중단합니다.")
 
     same_day_state = (
-        state.get("schema") == 2
+        state.get("schema") == 3
         and str(state.get("username", "")).casefold() == username.casefold()
         and state.get("date") == today
     )
