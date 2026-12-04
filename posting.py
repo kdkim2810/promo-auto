@@ -667,6 +667,20 @@ def _find_image_confirm(context):
                 continue
             if "내 PC 사진 넣기" not in body_text and not ("사진 추가" in body_text and "최대" in body_text):
                 continue
+            # UAMI CHEditor5's 확인 control is the exact legacy image supplied
+            # by the site. Click that image directly (no locator.click/scroll
+            # behavior); the click bubbles to its enclosing legacy handler.
+            exact_confirm = frame.locator(
+                'img.button[src="https://uami7.net/plugin/editor/cheditor5/icons/button/submit.gif"]'
+            )
+            for confirm_index in range(min(exact_confirm.count(), 5)):
+                confirm_image = exact_confirm.nth(confirm_index)
+                try:
+                    if confirm_image.is_visible() and confirm_image.is_enabled():
+                        confirm_image.evaluate("(el) => el.click()")
+                        return target_page, confirm_image
+                except Exception:
+                    continue
             for selector in ('button', 'input[type="button"]', 'input[type="submit"]', '[role="button"]', 'a', '[onclick]'):
                 try:
                     controls = frame.locator(selector)
