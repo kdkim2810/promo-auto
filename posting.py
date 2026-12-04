@@ -183,6 +183,15 @@ def _find_write_page(page, board_url):
                 page.wait_for_load_state("networkidle", timeout=2500)
             except Exception:
                 pass
+            dialog_message = take_dialog_message()
+            if dialog_message and ("포인트" in dialog_message or "point" in dialog_message.casefold() or "불가" in dialog_message):
+                point_match = re.search(r"포인트\\s*\\((\\d+)\\).*?글쓰기\\s*\\(-?(\\d+)\\)", dialog_message, re.S)
+                if point_match:
+                    raise RuntimeError(
+                        f"린프리 포인트 부족: 현재 {point_match.group(1)}P, 글쓰기 필요 {point_match.group(2)}P. "
+                        f"출석은 저장했으며 오늘 재실행 시 60초 대기는 생략합니다."
+                    )
+                raise RuntimeError(f"린프리 서버 응답: {dialog_message.strip()}")
             if has_editor(page):
                 return page
             # This link is authoritative. Do not click or navigate it again
@@ -229,7 +238,7 @@ def _find_write_page(page, board_url):
                         raise
                     continue
         except Exception:
-            raise
+            continue
 
     # Skin-specific controls may have no visible text but expose a useful
     # title, aria-label, class, href or onclick value.
@@ -249,7 +258,10 @@ def _find_write_page(page, board_url):
         if expected.netloc == "linfree.net":
             href_value = item.get_attribute("href") or ""
             resolved = urlparse(urljoin(page.url, href_value)) if href_value else None
-            if resolved and resolved.path.rstrip("/") == "/bbs/new.php":
+            if resolved and (
+                resolved.path.rstrip("/") == "/bbs/new.php"
+                or resolved.path.rstrip("/") == "/etc_freeserver/write"
+            ):
                 continue
         if not any(word in label for word in (
             "글쓰기", "글 작성", "게시글 작성", "새 글", "새글", "글 등록",
