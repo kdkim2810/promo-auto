@@ -732,6 +732,67 @@ def _attach_image(page, image_path, site, log=None):
 
     upload_dialog_processed = False
 
+    def confirm_uploader_once():
+        """Click the uploader's 확인 exactly once after files have been selected."""
+        nonlocal upload_dialog_processed
+        confirm_page = None
+        confirm = None
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            confirm_page, confirm = _find_image_confirm(context)
+            if confirm is not None:
+                break
+            try:
+                page.wait_for_timeout(250)
+            except Exception:
+                break
+        if confirm is None:
+            # Detect the uploader even when it clears input.files immediately
+            # after rendering the thumbnails. This is a terminal state: never
+            # click 사진 추가 again and accidentally append duplicate images.
+            for candidate_page in live_pages():
+                try:
+                    body = (candidate_page.locator("body").inner_text(timeout=500) or "")
+                    if "내 PC 사진 넣기" in body or ("사진 추가" in body and "최대 12장" in body):
+                        upload_dialog_processed = True
+                        if log:
+                            log(f"{site}: 사진 선택 창 확인됨 · 하단 확인 버튼 탐색 실패")
+                        return False
+                except Exception:
+                    continue
+            return None
+        upload_dialog_processed = True
+        try:
+            confirm.click(timeout=7000)
+        except Exception as exc:
+            if log:
+                log(f"{site}: 사진 업로더 확인 버튼 클릭 실패: {str(exc)[:140]}")
+            return False
+        try:
+            confirm_page.wait_for_timeout(900)
+        except Exception:
+            try:
+                page.wait_for_timeout(900)
+            except Exception:
+                pass
+        verify_deadline = time.monotonic() + 5
+        while time.monotonic() < verify_deadline:
+            if editor_preview():
+                return True
+            try:
+                text = (page.locator("body").inner_text(timeout=700) or "").casefold()
+                if any(x in text for x in ("업로드 완료", "첨부 완료", "삽입 완료")):
+                    return True
+            except Exception:
+                pass
+            try:
+                page.wait_for_timeout(250)
+            except Exception:
+                break
+        if log:
+            log(f"{site}: 확인 버튼 클릭 후 에디터 이미지 반영을 확인하지 못함")
+        return False
+
     def upload_inputs(target_page, *, popup=False):
         nonlocal upload_dialog_processed
         for frame in target_page.frames:
@@ -747,55 +808,24 @@ def _attach_image(page, image_path, site, log=None):
                         if not allowed:
                             continue
                         item.set_input_files(str(image), timeout=15000)
-                        target_page.wait_for_timeout(900)
-                        if not selected(target_page):
-                            continue
-                        if not popup and file_belongs_to_post_form(target_page):
-                            # A file input owned by the actual post form will be
-                            # submitted with the post; no separate upload action is needed.
+                        target_page.wait_for_timeout(500)
+                        if not popup and selected(target_page) and file_belongs_to_post_form(target_page):
+                            # A file input owned by the actual post form is submitted with the post.
                             return True
 
-                        # CHEditor's "내 PC 사진 넣기" dialog has a separate
-                        # confirmation button. Never click "사진 추가" again here:
-                        # doing so reopens the file chooser and repeats the upload.
-                        upload_dialog_processed = True
-                        confirm_page = None
-                        confirm = None
-                        # The uploader can be a separate page or nested frame.
-                        confirm_deadline = time.monotonic() + 8
-                        while time.monotonic() < confirm_deadline:
-                            confirm_page, confirm = _find_image_confirm(context)
-                            if confirm is not None:
-                                break
-                            target_page.wait_for_timeout(300)
-                        if confirm is None:
-                            if log:
-                                log(f"{site}: 사진 선택 완료 · 모든 브라우저 프레임에서 확인 버튼을 찾지 못함")
+                        # Do not require input.files to remain populated: CHEditor
+                        # clears it after rendering the selected thumbnail(s).
+                        confirm_result = confirm_uploader_once()
+                        if confirm_result is True:
+                            return True
+                        if confirm_result is False:
                             return False
-                        try:
-                            confirm.click(timeout=7000)
-                            try:
-                                confirm_page.wait_for_timeout(1200)
-                            except Exception:
-                                page.wait_for_timeout(1200)
-                        except Exception as exc:
+                        if selected(target_page):
+                            upload_dialog_processed = True
                             if log:
-                                log(f"{site}: 사진 업로더 확인 버튼 클릭 실패: {str(exc)[:140]}")
+                                log(f"{site}: 사진 파일은 선택됐지만 업로더 확인 버튼이 나타나지 않음")
                             return False
-                        verify_deadline = time.monotonic() + 5
-                        while time.monotonic() < verify_deadline:
-                            if editor_preview():
-                                return True
-                            try:
-                                text = (page.locator("body").inner_text(timeout=800) or "").casefold()
-                                if any(x in text for x in ("업로드 완료", "첨부 완료", "삽입 완료")):
-                                    return True
-                            except Exception:
-                                pass
-                            page.wait_for_timeout(300)
-                        if log:
-                            log(f"{site}: 확인 버튼 클릭 후에도 에디터 이미지 반영을 확인하지 못함")
-                        return False
+                        continue
                     except Exception:
                         continue
             except Exception:
@@ -856,13 +886,19 @@ def _attach_image(page, image_path, site, log=None):
                         with page.expect_file_chooser(timeout=2500) as chooser_info:
                             item.click(timeout=3500)
                         chooser_info.value.set_files(str(image), timeout=15000)
-                        page.wait_for_timeout(1000)
-                        if file_belongs_to_post_form(page) or editor_preview():
+                        page.wait_for_timeout(500)
+                        if file_belongs_to_post_form(page):
                             return True
-                        if upload_inputs(page, popup=False):
+                        # set_files already selected the file. Calling upload_inputs
+                        # here would set the same file a second time and duplicate it.
+                        confirm_result = confirm_uploader_once()
+                        if confirm_result is True:
                             return True
-                        if upload_dialog_processed:
-                            return report("사진 선택 후 확인 처리까지 진행했으나 에디터 첨부를 확인하지 못함")
+                        if confirm_result is False:
+                            return report("사진 선택 후 확인 버튼 처리 또는 에디터 반영에 실패함")
+                        if editor_preview():
+                            return True
+                        return report("사진 선택 후 업로더의 확인 버튼을 찾지 못함")
                     except Exception:
                         # A toolbar may open a same-origin upload popup or an
                         # in-page dialog with a file input instead of a native chooser.
