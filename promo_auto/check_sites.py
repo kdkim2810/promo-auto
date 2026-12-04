@@ -179,8 +179,15 @@ def main():
         encoding="utf-8",
     )
     passed = sum(site["result"] == "OK" for site in RESULTS)
-    print(f"SUMMARY: {passed}/{len(RESULTS)} sites fully accessible")
-    sys.exit(0 if passed == len(RESULTS) else 1)
+    blocked = sum(site["result"] in ("BLOCKED", "CHALLENGE") for site in RESULTS)
+    failed = sum(site["result"] == "FAIL" for site in RESULTS)
+    print(
+        f"SUMMARY: {passed}/{len(RESULTS)} accessible; "
+        f"{blocked} blocked/challenge (environment-dependent); {failed} actual failures"
+    )
+    # Hosted CI egress may be blocked by a site's anti-bot policy (e.g. HTTP 403).
+    # Preserve that result in the artifact, but fail only on genuine network/browser errors.
+    sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":
