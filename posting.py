@@ -249,13 +249,15 @@ def _captcha_satisfied(page):
     return not _captcha_visible(page)
 
 
-def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240, force_manual=False):
+def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240, force_manual=False, cancel_event=None):
     if not _captcha_visible(page):
         return
     deadline = time.monotonic() + timeout_seconds
     prompt_after = 20
     prompted = False
     while time.monotonic() < deadline:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("사용자 요청으로 인증 대기 및 게시 작업이 취소되었습니다.")
         if page.is_closed():
             raise RuntimeError("인증 대기 중 브라우저가 종료되었습니다.")
         try:
@@ -585,7 +587,7 @@ def _attach_image(page, image_path, site):
         f"{site}: 게시글 편집기의 사진/첨부파일 버튼을 눌렀지만 파일이 게시글 폼 또는 편집기 미리보기에 들어간 것을 확인하지 못했습니다. 이미지 없이 게시하지 않습니다."
     )
 
-def _linfree_attendance(page, username, log, wait_seconds=75):
+def _linfree_attendance(page, username, log, wait_seconds=75, cancel_event=None):
     if not username or not username.strip():
         raise RuntimeError("린프리: 출석 확인에 필요한 계정 아이디가 저장되어 있지 않습니다. 계정 설정에서 아이디를 확인하세요.")
     username = username.strip()
@@ -657,14 +659,16 @@ def _linfree_attendance(page, username, log, wait_seconds=75):
     log(f"린프리: 출석 확인 완료. 포인트 반영 대기 {wait_seconds}초 시작")
     deadline = time.monotonic() + wait_seconds
     while time.monotonic() < deadline:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("린프리: 출석 후 대기 중 사용자 요청으로 작업이 취소되었습니다.")
         if page.is_closed():
             raise RuntimeError("린프리: 출석 후 포인트 반영 대기 중 브라우저가 종료되었습니다.")
         page.wait_for_timeout(min(5, max(1, int((deadline - time.monotonic()) * 1000 / 1000))) * 1000)
     log(f"린프리: 출석 후 {wait_seconds}초 포인트 반영 대기 완료. 게시글 작성 진행")
 
-def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None):
+def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None):
     if site == "린프리":
-        _linfree_attendance(page, account_username, log, wait_seconds=75)
+        _linfree_attendance(page, account_username, log, wait_seconds=75, cancel_event=cancel_event)
     if site == "오락실":
         # Hide known ad overlays, but preserve same-origin popup windows because
         # the editor's photo/file button may open its uploader in a popup.
@@ -730,7 +734,7 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
             page.wait_for_load_state("networkidle", timeout=8000)
         except Exception:
             pass
-    _human_checkpoint(page, checkpoint, site, "등록 전 봇 확인", timeout_seconds=180)
+    _human_checkpoint(page, checkpoint, site, "등록 전 봇 확인", timeout_seconds=180, cancel_event=cancel_event)
     submit = _submit_button(page)
     if submit is None:
         raise RuntimeError("게시글 등록 버튼을 찾지 못했습니다. 작성 화면에서 직접 확인이 필요합니다.")
@@ -758,7 +762,7 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
         ).count() > 0
         if not result_url and form_still_open and _captcha_visible(page):
             log(f"{site}: 등록 화면 유지 및 인증 표시 감지. 자동 검증 대기 후 1회 재시도")
-            _human_checkpoint(page, checkpoint, site, "등록 재시도 전 자동 인증", timeout_seconds=150)
+            _human_checkpoint(page, checkpoint, site, "등록 재시도 전 자동 인증", timeout_seconds=150, cancel_event=cancel_event)
             click_submit()
             result_url = _verify_post(page, title, board_url, timeout_seconds=10)
 
@@ -770,7 +774,7 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
             log(f"{site}: 자동 등록 재시도 후에도 인증이 남아 있어 수동 확인 대기")
             _human_checkpoint(
                 page, checkpoint, site, "자동 인증 실패 후 수동 확인",
-                timeout_seconds=180, force_manual=True
+                timeout_seconds=180, force_manual=True, cancel_event=cancel_event
             )
             click_submit()
             result_url = _verify_post(page, title, board_url, timeout_seconds=10)
