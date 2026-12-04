@@ -9,7 +9,7 @@ from pathlib import Path
 
 APP_VERSION = "1.0.0"
 REPOSITORY = "kdkim2810/wow-inven-notifier"
-LATEST_RELEASE_API = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
+LATEST_RELEASE_API = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=30"
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "PromoAuto"
 UPDATE_DIR = APP_DIR / "update"
 
@@ -99,7 +99,13 @@ def check_for_updates():
     if not getattr(sys, "frozen", False) or not sys.platform.startswith("win"):
         return False
     try:
-        release = json.loads(_read_url(LATEST_RELEASE_API, timeout=8).decode("utf-8"))
+        releases = json.loads(_read_url(LATEST_RELEASE_API, timeout=8).decode("utf-8"))
+        release = next(
+            (item for item in releases if str(item.get("tag_name", "")).startswith("promo-v")),
+            None,
+        )
+        if not release:
+            return False
         asset = next(
             (item for item in release.get("assets", []) if item.get("name") == "update.json"),
             None,
