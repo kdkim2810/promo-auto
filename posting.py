@@ -1131,7 +1131,7 @@ def _linfree_current_points(page):
                 return None
     return None
 
-def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None, settle_buffer_seconds=5, state_path=None):
+def _linfree_attendance(page, username, log, wait_seconds=300, cancel_event=None, settle_buffer_seconds=5, state_path=None):
     if not username or not username.strip():
         raise RuntimeError("린프리: 출석 확인에 필요한 계정 아이디가 저장되어 있지 않습니다. 계정 설정에서 아이디를 확인하세요.")
     username = username.strip()
@@ -1251,16 +1251,12 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
         log("린프리: 오늘 출석 및 대기 완료 기록 확인됨 · 300초 대기 생략")
         return
 
-    # A previously completed attendance is already recorded by the server as
-    # "100P 지급 완료". On an app upgrade (before the local state file existed),
-    # do not impose a fresh 60-second wait for an attendance that is already done.
-    if attendance_was_present and not same_day_state:
-        confirmed_at = time.time()
-        save_state(confirmed_at, True)
-        log("린프리: 기존 출석 및 100P 지급 완료 확인 · 재실행 대기 생략")
-        return
-
+    # If attendance was completed outside this app, its exact completion time
+    # is not available from the persisted local state. Start a conservative full
+    # 300-second wait rather than assuming the site's required delay has elapsed.
     now_epoch = time.time()
+    if attendance_was_present and not same_day_state:
+        log("린프리: 기존 출석 100P 확인 · 완료 시각 미확인으로 300초 대기부터 시작")
     try:
         confirmed_at = float(state.get("confirmed_at")) if same_day_state else now_epoch
     except (TypeError, ValueError):
@@ -1307,7 +1303,7 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
         page.wait_for_timeout(800)
         initial_points = _linfree_current_points(page)
         if initial_points is not None and initial_points >= 200:
-            log(f"린프리: 로그인 직후 MP {initial_points}P 확인 · 출석 없이 바로 게시글 작성")
+            log(f"린프리: 로그인 후 MP {initial_points}P 확인 · 출석 없이 바로 게시글 작성")
         else:
             if initial_points is None:
                 log("린프리: 로그인 직후 MP 잔액을 판독하지 못함 · 안전하게 출석 절차부터 진행")
