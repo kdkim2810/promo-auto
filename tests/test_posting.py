@@ -182,6 +182,30 @@ class LinfreeAttendanceTests(unittest.TestCase):
             posting._linfree_attendance(page, "testuser", lambda message: None, wait_seconds=0)
         self.assertEqual(page.clicked, 1)
 
+    def test_completed_attendance_wait_is_persisted_and_skipped_on_retry(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            state_path = Path(folder) / "linfree-attendance-state.json"
+            page = FakePage(attended=True)
+            logs = []
+            with patch("posting.time.monotonic", side_effect=lambda: page.clock):
+                posting._linfree_attendance(
+                    page, "testuser", logs.append, wait_seconds=0,
+                    settle_buffer_seconds=0, state_path=state_path
+                )
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertTrue(state["settled"])
+            retry = FakePage(attended=True)
+            retry_logs = []
+            posting._linfree_attendance(
+                retry, "testuser", retry_logs.append, wait_seconds=60,
+                settle_buffer_seconds=5, state_path=state_path
+            )
+            self.assertEqual(retry.waits, [])
+            self.assertTrue(any("60초 대기 생략" in item for item in retry_logs))
+
 
 
 class FakeBody:

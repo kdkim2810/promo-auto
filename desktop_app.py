@@ -68,6 +68,7 @@ class PromoAuto:
         root.protocol("WM_DELETE_WINDOW", self.close_app)
         APP_DIR.mkdir(parents=True, exist_ok=True)
         self.settings_path = APP_DIR / "settings.json"
+        self.linfree_attendance_state_path = APP_DIR / "linfree-attendance-state.json"
         self.image_path = load_image_setting(self.settings_path, str(DEFAULT_IMAGE_PATH))
 
         ttk.Label(root, text="Promo Auto", font=("맑은 고딕", 18, "bold")).pack(pady=(10, 1))
@@ -660,35 +661,46 @@ class PromoAuto:
             return detail
 
     def close_site_popups(self, page):
-        try:
-            page.evaluate("""() => {
-                const selectors = [
-                    '#hd_pop .pop_close', '#hd_pop .close', '#hd_pop .btn_close',
-                    '.popup-close', '.pop-close', '.modal-close', '.layer-close',
-                    '.today-close', '[data-dismiss="modal"]',
-                    '[id*="popup"] .close', '[class*="popup"] .close',
-                    '[role="dialog"] .close'
-                ];
-                for (const selector of selectors) {
-                    document.querySelectorAll(selector).forEach(el => {
-                        if (el && el.getClientRects().length) el.click();
-                    });
+        script = """() => {
+            const visible = el => {
+                const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+                return r.width > 0 && r.height > 0 && s.display !== 'none' &&
+                    s.visibility !== 'hidden' && Number(s.opacity || 1) > 0;
+            };
+            const controls = document.querySelectorAll(
+                'button,a,input[type=button],input[type=submit],[role=button]'
+            );
+            for (const el of controls) {
+                if (!visible(el) || el.disabled) continue;
+                const label = (el.innerText || el.value || el.getAttribute('aria-label') ||
+                    el.title || '').replace(/\\s+/g, '').toLowerCase();
+                const todayDismiss = label.includes('오늘그만보기') ||
+                    label.includes('오늘하루보지않기') || label.includes('오늘하루열지않기') ||
+                    label.includes('오늘은그만보기') || label.includes('하루동안보지않기');
+                const popup = el.closest(
+                    '[role=dialog],[aria-modal=true],#hd_pop,[id*=popup],[class*=popup],' +
+                    '[class*=modal],[class*=layer],[style*=position]'
+                );
+                const genericClose = ['닫기','창닫기','close','×','x'].includes(label) && !!popup;
+                if (todayDismiss || genericClose) {
+                    try { el.click(); } catch (_) {}
                 }
-                const labels = ['닫기', '창닫기', '오늘 하루 보지 않기', '오늘 하루 열지 않기', 'close'];
-                document.querySelectorAll('button,a,input[type=button],input[type=submit]').forEach(el => {
-                    if (!el.getClientRects().length) return;
-                    const text = ((el.innerText || el.value ||
-                        el.getAttribute('aria-label') || '')).trim().toLowerCase();
-                    if (!labels.includes(text)) return;
-                    // Do not click generic close controls outside a real popup/modal.
-                    const popup = el.closest(
-                        '#hd_pop,[id*="popup"],[class*="popup"],[class*="modal"],[class*="layer"],[role="dialog"]'
-                    );
-                    if (popup) el.click();
+            }
+            const selectors = [
+                '[data-dismiss=modal]', '[aria-label*=close i]', '[title*=닫기]',
+                '.popup-close','.pop-close','.modal-close','.layer-close'
+            ];
+            for (const selector of selectors) {
+                document.querySelectorAll(selector).forEach(el => {
+                    if (visible(el)) { try { el.click(); } catch (_) {} }
                 });
-            }""")
-        except Exception:
-            pass
+            }
+        }"""
+        for frame in list(page.frames):
+            try:
+                frame.evaluate(script)
+            except Exception:
+                continue
 
     @staticmethod
     def _login_controls(page):
@@ -997,6 +1009,31 @@ class PromoAuto:
                     raise TimeoutError("Microsoft Edge 원격 디버깅 연결 대기 시간 초과")
                 browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{debug_port}", timeout=15000)
                 context = browser.contexts[0] if browser.contexts else browser.new_context()
+                context.add_init_script("""() => {
+                    const dismiss = () => {
+                        const visible = el => {
+                            const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+                            return r.width > 0 && r.height > 0 && s.display !== 'none' &&
+                                s.visibility !== 'hidden' && Number(s.opacity || 1) > 0;
+                        };
+                        document.querySelectorAll('button,a,input[type=button],input[type=submit],[role=button]').forEach(el => {
+                            if (!visible(el) || el.disabled) return;
+                            const label = (el.innerText || el.value || el.getAttribute('aria-label') || el.title || '')
+                                .replace(/\\s+/g, '').toLowerCase();
+                            if (label.includes('오늘그만보기') || label.includes('오늘하루보지않기') ||
+                                label.includes('오늘하루열지않기') || label.includes('오늘은그만보기') ||
+                                label.includes('하루동안보지않기')) {
+                                try { el.click(); } catch (_) {}
+                            }
+                        });
+                    };
+                    const start = () => {
+                        dismiss();
+                        new MutationObserver(dismiss).observe(document.documentElement, {childList:true,subtree:true});
+                    };
+                    if (document.documentElement) start();
+                    else document.addEventListener('DOMContentLoaded', start, {once:true});
+                }""")
                 page = context.pages[0] if context.pages else context.new_page()
                 page.on("dialog", self.handle_dialog)
                 context.on("page", lambda new_page: new_page.on("dialog", self.handle_dialog))
@@ -1048,7 +1085,8 @@ class PromoAuto:
                                     page, name, BOARD_URLS[name], PROMO_TITLE, PROMO_BODY,
                                     self.image_path, self.captcha_checkpoint, site_progress,
                                     account_username=keyring.get_password("PromoAuto", f"{name}:username"),
-                                    cancel_event=self.stop_event
+                                    cancel_event=self.stop_event,
+                                    attendance_state_path=self.linfree_attendance_state_path
                                 )
                                 result_url = publish_result["url"]
                                 image_attached = bool(publish_result.get("image_attached"))
@@ -1128,6 +1166,74 @@ class PromoAuto:
         os.startfile(str(APP_DIR))
 
 
+def launch_main_window():
+    root = tk.Tk()
+    app = PromoAuto(root)
+    acknowledge = __import__("updater").acknowledge_startup()
+    if acknowledge:
+        root.after(500, acknowledge)
+    if os.environ.get("PROMO_AUTO_TEST_EXIT") == "1":
+        root.after(1500, root.destroy)
+    root.mainloop()
+
+
+def launch_with_update_progress():
+    splash = tk.Tk()
+    splash.title("Promo Auto 업데이트 확인")
+    splash.geometry("430x128")
+    splash.resizable(False, False)
+    splash.configure(padx=22, pady=16)
+    label = ttk.Label(splash, text="업데이트 확인 중...", font=("맑은 고딕", 10))
+    label.pack(fill="x", pady=(2, 12))
+    bar = ttk.Progressbar(splash, mode="indeterminate", maximum=100, length=380)
+    bar.pack(fill="x")
+    bar.start(12)
+
+    def report(stage, received=None, total=None):
+        def apply():
+            if not splash.winfo_exists():
+                return
+            if stage == "download" and total:
+                bar.stop()
+                bar.configure(mode="determinate", maximum=total, value=received or 0)
+                percent = min(100, int((received or 0) * 100 / total))
+                label.configure(text=f"업데이트 다운로드 중... {percent}%")
+            elif stage == "verify":
+                bar.stop()
+                bar.configure(mode="indeterminate")
+                bar.start(12)
+                label.configure(text="업데이트 파일 검증 중...")
+            elif stage == "install":
+                bar.stop()
+                bar.configure(mode="indeterminate")
+                bar.start(12)
+                label.configure(text="업데이트 설치 준비 중...")
+            else:
+                label.configure(text="업데이트 확인 중...")
+        try:
+            splash.after(0, apply)
+        except tk.TclError:
+            pass
+
+    def finish(updated):
+        try:
+            splash.destroy()
+        except tk.TclError:
+            pass
+        if not updated:
+            launch_main_window()
+
+    def worker():
+        updated = check_for_updates(progress_callback=report)
+        try:
+            splash.after(0, lambda: finish(updated))
+        except tk.TclError:
+            pass
+
+    threading.Thread(target=worker, daemon=True).start()
+    splash.mainloop()
+
+
 if __name__ == "__main__":
     if "--apply-update" in sys.argv:
         from updater import apply_update
@@ -1139,14 +1245,7 @@ if __name__ == "__main__":
             "version": APP_VERSION, "passed": True, "frozen": bool(getattr(sys, "frozen", False))
         }), encoding="utf-8")
         raise SystemExit(0)
-    if not check_for_updates():
-        root = tk.Tk()
-        app = PromoAuto(root)
-        acknowledge = __import__("updater").acknowledge_startup()
-        if acknowledge:
-            root.after(500, acknowledge)
-        if os.environ.get("PROMO_AUTO_TEST_EXIT") == "1":
-            root.after(1500, root.destroy)
-        root.mainloop()
+    if getattr(sys, "frozen", False):
+        launch_with_update_progress()
     else:
-        raise SystemExit(0)
+        launch_main_window()

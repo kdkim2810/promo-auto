@@ -71,6 +71,15 @@ class UpdaterTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     updater.download(make_manifest(sha256="0" * 64), Path(folder) / "bad.exe")
 
+    def test_download_reports_byte_progress(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "candidate.exe"
+            progress = []
+            with patch.object(updater, "open_url", return_value=Response(PAYLOAD)):
+                updater.download(make_manifest(), target, progress_callback=lambda *args: progress.append(args))
+            self.assertTrue(progress)
+            self.assertEqual(progress[-1], ("download", len(PAYLOAD), len(PAYLOAD)))
+
     def test_failed_release_is_not_retried(self):
         with tempfile.TemporaryDirectory() as folder:
             appdir = Path(folder)

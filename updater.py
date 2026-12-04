@@ -85,7 +85,7 @@ def validate_manifest(raw, version):
     return dict(raw)
 
 
-def download(manifest, destination, cancel=None):
+def download(manifest, destination, cancel=None, progress_callback=None):
     destination = Path(destination)
     part = destination.with_suffix(".part")
     received = 0
@@ -106,6 +106,8 @@ def download(manifest, destination, cancel=None):
                     raise ValueError("Update exceeds advertised size")
                 h.update(block)
                 out.write(block)
+                if progress_callback:
+                    progress_callback("download", received, manifest["size"])
             out.flush()
             os.fsync(out.fileno())
         if received != manifest["size"] or h.hexdigest() != manifest["sha256"]:
@@ -229,7 +231,9 @@ def launch_and_wait(target, directory, staging, version):
         raise
 
 
-def prepare_update(target):
+def prepare_update(target, progress_callback=None):
+    if progress_callback:
+        progress_callback("checking", None, None)
     releases = json.loads(open_url(RELEASES_API, timeout=12).read().decode("utf-8"))
     selected = latest_promo_release(releases)
     if not selected:
@@ -240,6 +244,8 @@ def prepare_update(target):
     asset = next((x for x in release.get("assets", []) if x.get("name") == "update.json"), None)
     if not asset:
         return None
+    if progress_callback:
+        progress_callback("manifest", None, None)
     raw = json.loads(open_url(asset["browser_download_url"], timeout=12).read().decode("utf-8"))
     manifest = validate_manifest(raw, version)
     state_path = APP_DIR / "update-state.json"
@@ -261,7 +267,11 @@ def prepare_update(target):
             shutil.rmtree(old, ignore_errors=True)
     staging = Path(tempfile.mkdtemp(prefix="update-", dir=UPDATE_DIR))
     try:
-        download(manifest, staging / "candidate.exe")
+        if progress_callback:
+            progress_callback("download_start", 0, manifest["size"])
+        download(manifest, staging / "candidate.exe", progress_callback=progress_callback)
+        if progress_callback:
+            progress_callback("verify", None, None)
         shutil.copy2(target, staging / "helper.exe")
         job = {
             "schema": 1, "target": str(target), "directory": str(APP_DIR.resolve()),
@@ -341,15 +351,17 @@ def apply_update(job_path):
         replacement.unlink(missing_ok=True)
 
 
-def check_for_updates():
+def check_for_updates(progress_callback=None):
     if not getattr(sys, "frozen", False) or not sys.platform.startswith("win"):
         return False
     if os.environ.get("PROMO_AUTO_SKIP_UPDATE") == "1":
         return False
     try:
-        job = prepare_update(sys.executable)
+        job = prepare_update(sys.executable, progress_callback=progress_callback)
         if not job:
             return False
+        if progress_callback:
+            progress_callback("install", None, None)
         start_process(job.parent / "helper.exe", ["--apply-update", str(job)], child_env(APP_DIR))
         return True
     except Exception:

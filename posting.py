@@ -1,3 +1,5 @@
+import json
+import os
 import re
 import time
 from datetime import datetime
@@ -73,6 +75,22 @@ def _visible(locator):
 
 
 def _find_write_page(page, board_url):
+    # Keep the most recent JS alert text so a server-side rejection is not
+    # misreported as a missing button after the browser accepts the alert.
+    if not getattr(page, "_promo_dialog_capture_installed", False):
+        def capture_dialog(dialog):
+            try:
+                page._promo_last_dialog_message = dialog.message
+            except Exception:
+                pass
+        page.on("dialog", capture_dialog)
+        page._promo_dialog_capture_installed = True
+
+    def take_dialog_message():
+        message = getattr(page, "_promo_last_dialog_message", "")
+        page._promo_last_dialog_message = ""
+        return message
+
     page.goto(board_url, wait_until="domcontentloaded", timeout=30000)
     page.wait_for_timeout(900)
     expected = urlparse(board_url)
@@ -138,6 +156,39 @@ def _find_write_page(page, board_url):
     if has_editor(page):
         return page
 
+    if expected.netloc == "linfree.net":
+        # Linfree's actual board control is an anchor to /etc_freeserver/write.
+        # Resolve it by its destination, not skin classes or a guessed label.
+        direct_links = page.locator('a[href*="/etc_freeserver/write"]')
+        for index in range(min(direct_links.count(), 20)):
+            item = direct_links.nth(index)
+            if not _visible(item):
+                continue
+            href = item.get_attribute("href") or ""
+            if not href:
+                continue
+            target_url = urljoin(page.url, href)
+            parsed_target = urlparse(target_url)
+            if parsed_target.hostname not in ("linfree.net", "www.linfree.net"):
+                continue
+            target_url = parsed_target._replace(scheme="https", netloc="linfree.net").geturl()
+            page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_timeout(1200)
+            dialog_message = take_dialog_message()
+            if dialog_message:
+                lowered = dialog_message.casefold()
+                if "포인트" in lowered or "point" in lowered or "불가" in lowered:
+                    raise RuntimeError(f"린프리 서버 응답: {dialog_message.strip()}")
+            try:
+                page.wait_for_load_state("networkidle", timeout=2500)
+            except Exception:
+                pass
+            if has_editor(page):
+                return page
+            # This link is authoritative. Do not click or navigate it again
+            # through broad fallback selectors when the server has rejected it.
+            break
+
     selectors = [
         '#bo_list .btn_bo_user a', '.btn_bo_user a', 'a.btn_write',
         'a#btn_write', 'button#btn_write', '.btn_write a',
@@ -170,10 +221,15 @@ def _find_write_page(page, board_url):
                     candidate = activate(item, href)
                     if has_editor(candidate):
                         return candidate
-                except Exception:
+                except Exception as exc:
+                    dialog_message = take_dialog_message()
+                    if dialog_message and ("포인트" in dialog_message or "불가" in dialog_message):
+                        raise RuntimeError(f"린프리 서버 응답: {dialog_message.strip()}") from exc
+                    if "린프리 서버 응답" in str(exc):
+                        raise
                     continue
         except Exception:
-            continue
+            raise
 
     # Skin-specific controls may have no visible text but expose a useful
     # title, aria-label, class, href or onclick value.
@@ -204,9 +260,17 @@ def _find_write_page(page, board_url):
             candidate = activate(item, item.get_attribute("href") or "")
             if has_editor(candidate):
                 return candidate
-        except Exception:
+        except Exception as exc:
+            dialog_message = take_dialog_message()
+            if dialog_message and ("포인트" in dialog_message or "불가" in dialog_message):
+                raise RuntimeError(f"린프리 서버 응답: {dialog_message.strip()}") from exc
+            if "린프리 서버 응답" in str(exc):
+                raise
             continue
 
+    dialog_message = take_dialog_message()
+    if dialog_message and ("포인트" in dialog_message or "불가" in dialog_message):
+        raise RuntimeError(f"린프리 서버 응답: {dialog_message.strip()}")
     raise RuntimeError(
         f"게시판 글쓰기 버튼을 찾지 못했거나 작성 화면을 열지 못했습니다. "
         f"현재 URL: {page.url} | 페이지 제목: {page.title()}"
@@ -237,6 +301,7 @@ def _fill_body(page, body):
     # arbitrary iframe body: ad/login frames can otherwise receive the post.
     frame_selectors = [
         'body[contenteditable="true"]', 'body#tinymce',
+        'body[spellcheck="false"]',
         '[contenteditable="true"]', '.se2_inputarea', '.cke_editable',
         '.note-editable', '[role="textbox"]'
     ]
@@ -246,9 +311,15 @@ def _fill_body(page, body):
                 loc = frame.locator(selector)
                 for i in range(min(loc.count(), 5)):
                     item = loc.nth(i)
-                    if item.is_visible() and item.is_editable():
-                        item.fill(body, timeout=4000)
-                        return True
+                    if item.is_visible():
+                        editable = item.is_editable()
+                        if not editable and selector == 'body[spellcheck="false"]':
+                            editable = bool(item.evaluate(
+                                "(el) => el.isContentEditable || el.ownerDocument.designMode === 'on' || el.getAttribute('contenteditable') === 'true'"
+                            ))
+                        if editable:
+                            item.fill(body, timeout=4000)
+                            return True
             except Exception:
                 continue
     return False
@@ -711,7 +782,7 @@ def _attach_image(page, image_path, site, log=None):
         return True
     return report("사진/첨부 컨트롤을 찾지 못했거나 파일 첨부 확인 실패")
 
-def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None, settle_buffer_seconds=5):
+def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None, settle_buffer_seconds=5, state_path=None):
     if not username or not username.strip():
         raise RuntimeError("린프리: 출석 확인에 필요한 계정 아이디가 저장되어 있지 않습니다. 계정 설정에서 아이디를 확인하세요.")
     username = username.strip()
@@ -752,7 +823,34 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
                 continue
         return False
 
-    if has_today_attendance():
+    state_file = Path(state_path) if state_path else None
+    state = {}
+    if state_file:
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            if not isinstance(state, dict):
+                state = {}
+        except (OSError, ValueError, TypeError):
+            state = {}
+
+    def save_state(confirmed_at, settled):
+        if not state_file:
+            return
+        try:
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "schema": 1, "username": username, "date": today,
+                "confirmed_at": confirmed_at, "settled": bool(settled),
+                "updated_at": time.time()
+            }
+            temporary = state_file.with_suffix(state_file.suffix + ".tmp")
+            temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(temporary, state_file)
+        except OSError as exc:
+            log(f"린프리 출석 상태 저장 실패: {str(exc)[:120]}")
+
+    attendance_confirmed = has_today_attendance()
+    if attendance_confirmed:
         log("린프리: 오늘 날짜의 계정별 출석 및 100P 지급 내역 확인됨")
     else:
         form = page.locator('form#fwrite[action*="write_update.php"]')
@@ -784,10 +882,35 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
         if board_date != today or not has_today_attendance():
             raise RuntimeError("린프리: 출석 버튼을 눌렀지만 오늘 날짜의 본인 계정 및 100P 지급 내역을 확인하지 못했습니다. 중복 출석/포인트 오류 방지를 위해 게시를 중단합니다.")
         log("린프리: 오늘 출석 및 본인 계정 100P 지급 확인")
+        attendance_confirmed = True
 
-    log("린프리 진행 상태: 출석 확인 완료 · 게시 전 대기 시작")
-    log(f"린프리: 출석 확인 완료. 최소 대기 {wait_seconds}초 시작")
-    deadline = time.monotonic() + wait_seconds
+    if not attendance_confirmed:
+        raise RuntimeError("린프리: 오늘 출석 여부가 확인되지 않아 게시를 중단합니다.")
+
+    same_day_state = (
+        state.get("schema") == 1
+        and str(state.get("username", "")).casefold() == username.casefold()
+        and state.get("date") == today
+    )
+    if same_day_state and state.get("settled") is True:
+        log("린프리: 오늘 출석 및 대기 완료 기록 확인됨 · 60초 대기 생략")
+        return
+
+    now_epoch = time.time()
+    try:
+        confirmed_at = float(state.get("confirmed_at")) if same_day_state else now_epoch
+    except (TypeError, ValueError):
+        confirmed_at = now_epoch
+    if not same_day_state:
+        save_state(confirmed_at, False)
+
+    elapsed = max(0.0, now_epoch - confirmed_at)
+    remaining_wait = max(0, int(wait_seconds - elapsed))
+    if remaining_wait:
+        log(f"린프리 진행 상태: 출석 확인 완료 · 남은 최소 대기 {remaining_wait}초")
+    else:
+        log("린프리: 기존 출석 시점 기준 최소 대기 시간 경과 확인 · 대기 생략")
+    deadline = time.monotonic() + remaining_wait
     while time.monotonic() < deadline:
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("린프리: 출석 후 대기 중 사용자 요청으로 작업이 취소되었습니다.")
@@ -800,7 +923,7 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
     # 60 seconds is only the minimum. Add a short settlement buffer, then wait
     # for the attendance page's network activity to settle before opening the editor.
     log("린프리 진행 상태: 최소 대기 완료 · 포인트 반영 및 페이지 안정화 확인 중")
-    if settle_buffer_seconds > 0:
+    if settle_buffer_seconds > 0 and not (same_day_state and state.get("settled") is True):
         log(f"린프리: 최소 대기 완료. 추가 안정화 {settle_buffer_seconds}초 진행")
         page.wait_for_timeout(settle_buffer_seconds * 1000)
     try:
@@ -809,12 +932,16 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
         pass
     if page.is_closed():
         raise RuntimeError("린프리: 게시판 준비 확인 중 브라우저가 종료되었습니다.")
-    log(f"린프리: 출석 후 최소 {wait_seconds}초 + 안정화 대기 완료. 게시글 작성 화면 준비 확인 진행")
+    save_state(confirmed_at, True)
+    log(f"린프리: 출석 후 최소 {wait_seconds}초 + 안정화 대기 완료 기록 저장. 게시글 작성 화면 준비 확인 진행")
 
-def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None):
+def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None, attendance_state_path=None):
     original_page = page
     if site == "린프리":
-        _linfree_attendance(page, account_username, log, wait_seconds=60, settle_buffer_seconds=5, cancel_event=cancel_event)
+        _linfree_attendance(
+            page, account_username, log, wait_seconds=60, settle_buffer_seconds=5,
+            cancel_event=cancel_event, state_path=attendance_state_path
+        )
     if site == "오락실":
         # Hide known ad overlays, but preserve same-origin popup windows because
         # the editor's photo/file button may open its uploader in a popup.
