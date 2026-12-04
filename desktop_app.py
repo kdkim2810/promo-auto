@@ -263,7 +263,7 @@ class PromoAuto:
 
     def stop_browser(self):
         if self.worker_running:
-                        self.close_browser_btn.configure(state="disabled")
+            self.close_browser_btn.configure(state="disabled")
             self.commands.put("close")
 
     def inspect_page(self, page, name, url):
