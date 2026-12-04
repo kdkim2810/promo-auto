@@ -88,6 +88,7 @@ class PromoAuto:
         self.tree.column("state", width=150, anchor="center")
         self.tree.column("detail", width=900)
         self.tree.pack(fill="both", expand=True, padx=16, pady=12)
+        self.tree.bind("<Double-1>", self.copy_post_url)
 
         self.row_details = {}
         for name, _ in SITES:
@@ -126,6 +127,7 @@ class PromoAuto:
         self.worker_running = False
         self.browser_ready = False
         self.closing = False
+        self.edge_process = None
         self.results_path = APP_DIR / "post-results.json"
         self.post_results = {name: {"status": "미등록", "url": ""} for name, _ in SITES}
         try:
@@ -182,6 +184,20 @@ class PromoAuto:
             self.set_row(name, self._result_label(name))
         failed = any(str(v.get("status", "")).startswith("실패") for v in self.post_results.values())
         self.root.after(0, lambda: self.retry_failed_btn.configure(state="normal" if self.browser_ready and failed else "disabled"))
+
+    def copy_post_url(self, event):
+        row = self.tree.identify_row(event.y)
+        if not row:
+            return
+        result = self.post_results.get(row, {})
+        url = (result.get("url") or "").strip()
+        if result.get("status") != "게시 성공" or not url.startswith(("https://", "http://")):
+            self.set_status(f"{row}: 게시 성공 URL이 없어 복사하지 않았습니다.")
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(url)
+        self.root.update_idletasks()
+        self.set_status(f"{row}: 게시글 URL을 클립보드에 복사했습니다.")
 
     def choose_promo_image(self):
         selected = filedialog.askopenfilename(
@@ -253,9 +269,9 @@ class PromoAuto:
         return answer["ok"]
 
     def uami_greeting_checkpoint(self, page):
-        # The site requires three messages in the left-side homepage chat before posting.
-        page.goto("https://uami7.net/", wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(2500)
+        # The homepage chat lives in an iframe. Prioritize the known main.chat
+        # root inside each frame, then fall back to a chat-labelled container.
+        page.goto("https://uami7.net/", wait_until="domcontentloaded", timeout=45000)
         self.close_site_popups(page)
         messages = ("안녕하세요!", "반갑습니다.", "좋은 하루 보내세요!")
         finder = r"""() => {
@@ -276,7 +292,10 @@ class PromoAuto:
                 }
                 return parts.join(' > ');
             };
-            const candidates = Array.from(document.querySelectorAll(
+            const chatRoot = document.querySelector('main.chat') ||
+                document.querySelector('main[class~="chat"]') ||
+                document.querySelector('[class~="chat"]');
+            const candidates = Array.from((chatRoot || document).querySelectorAll(
                 'textarea,input:not([type]),input[type="text"],input[type="search"],' +
                 '[contenteditable="true"],[role="textbox"],[data-placeholder]'
             ));
@@ -288,8 +307,8 @@ class PromoAuto:
                     (el.getAttribute('aria-label') || '') + ' ' +
                     (el.getAttribute('title') || '') + ' ' +
                     (el.getAttribute('data-placeholder') || '')).toLowerCase();
-                let parent = el.parentElement, container = null;
-                for (let depth = 0; parent && depth < 10; depth++, parent = parent.parentElement) {
+                let parent = el.parentElement, container = chatRoot || null;
+                if (!container) for (let depth = 0; parent && depth < 10; depth++, parent = parent.parentElement) {
                     const meta = ((parent.id || '') + ' ' + (parent.className || '') + ' ' +
                         (parent.getAttribute('aria-label') || '')).toString().toLowerCase();
                     if (/(chat|talk|message|messenger|msg|채팅|대화|메시지)/i.test(meta) ||
@@ -320,6 +339,31 @@ class PromoAuto:
             }
             return null;
         }"""
+        // Give delayed iframe/chat bootstrapping a reasonable chance before
+        // reporting a missing input. The current browser tab stays on the homepage.
+        let chatReady = false;
+        const chatDeadline = time.monotonic() + 45;
+        while (time.monotonic() < chatDeadline && !this.stop_event.is_set()) {
+            for (const frame of page.frames) {
+                try {
+                    if (frame.locator("main.chat").count() || frame.locator("main[class~='chat']").count()) {
+                        const found = frame.evaluate(finder);
+                        if (found) { chatReady = true; break; }
+                    }
+                } catch (_) {}
+            }
+            if (chatReady) break;
+            page.wait_for_timeout(1000);
+        }
+        if (!chatReady) {
+            const frameInfo = [];
+            for (const frame of page.frames) {
+                try {
+                    frameInfo.push({url: frame.url, chat: frame.locator("main.chat").count()});
+                } catch (_) {}
+            }
+            self.write_log("UAMI7_CHAT_DIAGNOSTIC | " + JSON.stringify(frameInfo));
+        }
         for index, message in enumerate(messages, 1):
             if self.stop_event.is_set():
                 raise RuntimeError("UAMI7 채팅 단계가 사용자 요청으로 취소되었습니다.")
@@ -327,6 +371,14 @@ class PromoAuto:
             target_frame = None
             for frame in page.frames:
                 try:
+                    # The observed UAMI structure is main.chat inside an iframe.
+                    # Search that root first; only then use the legacy heuristic.
+                    roots = frame.locator("main.chat")
+                    if roots.count():
+                        found = frame.evaluate(finder)
+                        if found:
+                            target, target_frame = found, frame
+                            break
                     found = frame.evaluate(finder)
                     if found:
                         target, target_frame = found, frame
@@ -394,8 +446,42 @@ class PromoAuto:
                 return False
         return answer["ok"]
 
+    @staticmethod
+    def _is_access_challenge(page):
+        try:
+            title = page.title().lower()
+            body = (page.locator("body").inner_text(timeout=1500) or "").lower()[:5000]
+            markers = (
+                "making sure you're not a bot", "verify you are human",
+                "checking your browser", "just a moment", "cf-chl-",
+                "잠시만 기다", "사람인지 확인"
+            )
+            return any(marker in title or marker in body for marker in markers)
+        except Exception:
+            return False
+
+    def wait_for_site_ready(self, page, name, timeout_seconds=75):
+        deadline = time.monotonic() + timeout_seconds
+        prompted = False
+        while time.monotonic() < deadline:
+            if self.stop_event.is_set() or page.is_closed():
+                return False
+            if not self._is_access_challenge(page):
+                return True
+            if not prompted and deadline - time.monotonic() <= timeout_seconds - 25:
+                prompted = True
+                if not self.captcha_checkpoint(name, "사이트 접속 보안 확인", page.url):
+                    return False
+                # Keep the current challenge page open; do not navigate away to
+                # the login URL while the user is completing the check.
+                deadline = time.monotonic() + 120
+            page.wait_for_timeout(1500)
+        return not self._is_access_challenge(page)
+
     def ensure_site_login(self, page, name, home_url):
-        page.goto(home_url, wait_until="domcontentloaded", timeout=30000)
+        page.goto(home_url, wait_until="domcontentloaded", timeout=45000)
+        if not self.wait_for_site_ready(page, name):
+            return False
         page.wait_for_timeout(800)
         self.close_site_popups(page)
         state = self.inspect_login_state(page, name, home_url)
@@ -407,7 +493,9 @@ class PromoAuto:
         if state == "로그인 확인됨":
             return True
         login_url = LOGIN_URLS.get(name, home_url)
-        page.goto(login_url, wait_until="domcontentloaded", timeout=30000)
+        page.goto(login_url, wait_until="domcontentloaded", timeout=45000)
+        if not self.wait_for_site_ready(page, name):
+            return False
         page.wait_for_timeout(500)
         self.close_site_popups(page)
         if not self.login_checkpoint(name, login_url):
@@ -478,11 +566,37 @@ class PromoAuto:
         ttk.Button(actions, text="취소", command=dialog.destroy).pack(side="left", padx=5)
         user_entry.focus_set()
 
+    def _kill_edge_process_tree(self):
+        process = self.edge_process
+        if process is None:
+            return
+        if process.poll() is None:
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    check=False, timeout=10
+                )
+            except Exception:
+                pass
+            try:
+                process.wait(timeout=3)
+            except Exception:
+                try:
+                    process.kill()
+                except Exception:
+                    pass
+        self.edge_process = None
+
     def stop_browser(self):
         if self.worker_running:
             self.close_browser_btn.configure(state="disabled")
+            self.set_status("Edge 종료 요청 중...")
             self.stop_event.set()
             self.commands.put("close")
+            # Edge launches renderer/GPU/network child processes. Terminating only
+            # the launcher can leave the visible browser window orphaned.
+            self._kill_edge_process_tree()
 
     def inspect_page(self, page, name, url):
         self.set_status(f"{name} 접속 확인 중...")
@@ -856,6 +970,7 @@ class PromoAuto:
                 self.root.after(0, lambda: self.verify_login_btn.configure(state="normal"))
 
                 self.set_status("Edge InPrivate 실행됨 | 확장 비활성화 | 신규 로그인")
+                self.edge_process = edge_process
                 self.write_log("Microsoft Edge InPrivate + 확장 비활성화 | 격리 임시 프로필 | 매 실행 시 신규 로그인")
                 while not browser_closed.is_set() and not self.stop_event.is_set():
                     try:
@@ -932,15 +1047,7 @@ class PromoAuto:
                     context.close()
                 except Exception:
                     pass
-            if edge_process and edge_process.poll() is None:
-                try:
-                    edge_process.terminate()
-                    edge_process.wait(timeout=5)
-                except Exception:
-                    try:
-                        edge_process.kill()
-                    except Exception:
-                        pass
+            self._kill_edge_process_tree()
             try:
                 shutil.rmtree(EDGE_PROFILE, ignore_errors=True)
             except Exception:
