@@ -264,15 +264,13 @@ class PromoAuto:
                     const form = el.closest('form') || container.querySelector('form');
                     if (form) send = form.querySelector('button[type="submit"],input[type="submit"]');
                 }
-                const existingText = container.innerText || '';
-                const messageNodes = container.querySelectorAll(
-                    '[class*="message"],[class*="chat-item"],[class*="msg"],li'
-                );
+                const history = container.cloneNode(true);
+                history.querySelectorAll('input,textarea,[contenteditable="true"],[role="textbox"]').forEach(node => node.remove());
+                const existingText = history.innerText || '';
                 return {
                     input: path(el), container: path(container),
                     send: send && visible(send) ? path(send) : null,
                     existingText,
-                    messageCount: messageNodes.length,
                     hint, tag: el.tagName.toLowerCase()
                 };
             }
@@ -299,7 +297,6 @@ class PromoAuto:
             if not field.count() or not field.is_visible() or not field.is_editable():
                 raise RuntimeError("UAMI7: 좌측 채팅 입력란은 찾았지만 입력할 수 없는 상태입니다.")
             before_count = (target.get("existingText") or "").count(message)
-            before_nodes = int(target.get("messageCount") or 0)
             field.fill(message, timeout=5000)
             if target.get("send"):
                 send = target_frame.locator(target["send"]).first
@@ -318,14 +315,15 @@ class PromoAuto:
                     raise RuntimeError("UAMI7 채팅 전송이 사용자 요청으로 취소되었습니다.")
                 try:
                     container = target_frame.locator(target["container"])
-                    text = container.inner_text(timeout=1200) or ""
-                    nodes = container.locator(
-                        '[class*="message"],[class*="chat-item"],[class*="msg"],li'
-                    ).count()
-                    if text.count(message) > before_count or nodes > before_nodes:
-                        if message in text:
-                            delivered = True
-                            break
+                    history_text = container.evaluate("""el => {
+                        const clone = el.cloneNode(true);
+                        clone.querySelectorAll('input,textarea,[contenteditable="true"],[role="textbox"]')
+                            .forEach(node => node.remove());
+                        return clone.innerText || '';
+                    }""")
+                    if history_text.count(message) > before_count:
+                        delivered = True
+                        break
                 except Exception:
                     pass
                 page.wait_for_timeout(500)
