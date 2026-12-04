@@ -190,23 +190,25 @@ class LinfreeAttendanceTests(unittest.TestCase):
             self.assertTrue(any("완료 시각 미확인" in item for item in logs))
 
 
-    def test_legacy_attendance_state_is_not_trusted(self):
+    def test_pre_300_second_state_is_not_trusted(self):
         import json
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as folder:
             state_path = Path(folder) / "linfree-attendance-state.json"
             state_path.write_text(json.dumps({
-                "schema": 1, "username": "testuser",
+                "schema": 2, "username": "testuser",
                 "date": datetime.now().strftime("%Y-%m-%d"),
                 "confirmed_at": 1, "settled": True
             }), encoding="utf-8")
-            page = FakePage(attended=False)
-            posting._linfree_attendance(
-                page, "testuser", lambda message: None,
-                wait_seconds=0, settle_buffer_seconds=0, state_path=state_path
-            )
-            self.assertEqual(page.clicked, 1)
+            page = FakePage(attended=True)
+            with patch("posting.time.monotonic", side_effect=lambda: page.clock):
+                posting._linfree_attendance(
+                    page, "testuser", lambda message: None,
+                    wait_seconds=60, settle_buffer_seconds=0, state_path=state_path
+                )
+            self.assertEqual(page.clicked, 0)
+            self.assertGreaterEqual(sum(page.waits), 60_000)
             saved = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertEqual(saved["schema"], 3)
 
