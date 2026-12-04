@@ -492,19 +492,28 @@ class PromoAuto:
         try:
             page.evaluate("""() => {
                 const selectors = [
-                  '[aria-label="닫기"]', '[aria-label="close" i]', '[title="닫기"]',
-                  '.popup-close', '.pop-close', '.modal-close', '.btn-close',
-                  '.close', '.layer-close', '.today-close'
+                    '#hd_pop .pop_close', '#hd_pop .close', '#hd_pop .btn_close',
+                    '.popup-close', '.pop-close', '.modal-close', '.layer-close',
+                    '.today-close', '[data-dismiss="modal"]',
+                    '[id*="popup"] .close', '[class*="popup"] .close',
+                    '[role="dialog"] .close'
                 ];
                 for (const selector of selectors) {
-                  document.querySelectorAll(selector).forEach(el => {
-                    if (el && el.getClientRects().length) el.click();
-                  });
+                    document.querySelectorAll(selector).forEach(el => {
+                        if (el && el.getClientRects().length) el.click();
+                    });
                 }
                 const labels = ['닫기', '창닫기', '오늘 하루 보지 않기', '오늘 하루 열지 않기', 'close'];
-                document.querySelectorAll('button, a, input[type=button], input[type=submit]').forEach(el => {
-                  const text = ((el.innerText || el.value || el.getAttribute('aria-label') || '')).trim().toLowerCase();
-                  if (labels.includes(text) && el.getClientRects().length) el.click();
+                document.querySelectorAll('button,a,input[type=button],input[type=submit]').forEach(el => {
+                    if (!el.getClientRects().length) return;
+                    const text = ((el.innerText || el.value ||
+                        el.getAttribute('aria-label') || '')).trim().toLowerCase();
+                    if (!labels.includes(text)) return;
+                    // Do not click generic close controls outside a real popup/modal.
+                    const popup = el.closest(
+                        '#hd_pop,[id*="popup"],[class*="popup"],[class*="modal"],[class*="layer"],[role="dialog"]'
+                    );
+                    if (popup) el.click();
                 });
             }""")
         except Exception:
