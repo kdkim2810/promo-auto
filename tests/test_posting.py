@@ -318,11 +318,12 @@ class ImageConfirmDiscoveryTests(unittest.TestCase):
             return self.items[index]
 
     class Frame:
-        def __init__(self, controls):
+        def __init__(self, controls, body_text="내 PC 사진 넣기 사진 추가 1장 / 최대 12장 사진"):
             self.controls = controls
+            self.body_text = body_text
         def locator(self, selector):
             if selector == "body":
-                return ImageConfirmDiscoveryTests.Body()
+                return ImageConfirmDiscoveryTests.Body(self.body_text)
             if selector in ("button", '[onclick]', "img.button"):
                 return self.controls
             return ImageConfirmDiscoveryTests.Controls([])
@@ -354,8 +355,7 @@ class ImageConfirmDiscoveryTests(unittest.TestCase):
 
     def test_empty_uploader_dialog_is_not_treated_as_selected_photo(self):
         page = self.Page(
-            [self.Frame(self.Controls([]))],
-            body_text="내 PC 사진 넣기 사진 추가 0장 / 최대 12장 사진"
+            [self.Frame(self.Controls([]), "내 PC 사진 넣기 사진 추가 0장 / 최대 12장 사진")],
         )
         self.assertEqual(posting._uploader_selected_image_count(self.Context([page])), 0)
 
