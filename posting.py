@@ -277,6 +277,29 @@ def _attach_image(page, image_path, site):
 
 
 def publish_one(page, site, board_url, title, body, image_path, checkpoint, log):
+    if site == "오락실":
+        # Suppress unsolicited ad windows and common overlay ad layers on this run.
+        page.add_init_script("""() => {
+            const originalOpen = window.open;
+            window.open = function(url, name, features) {
+                const target = String(url || '').toLowerCase();
+                if (/ad|ads|popup|banner|click/.test(target)) return null;
+                return originalOpen.call(window, url, name, features);
+            };
+            const css = '[id*="ad_"],[class*="ad_popup"],[class*="ad-pop"],[id*="popup_ad"],[class*="popup-ad"],[class*="advertisement"]';
+            const hideAds = () => {
+                if (!document.getElementById('promo-auto-ad-css')) {
+                    const style = document.createElement('style');
+                    style.id = 'promo-auto-ad-css';
+                    style.textContent = css + '{display:none!important;visibility:hidden!important;pointer-events:none!important}';
+                    (document.head || document.documentElement).appendChild(style);
+                }
+                document.querySelectorAll(css).forEach(el => el.remove());
+            };
+            new MutationObserver(hideAds).observe(document.documentElement, {childList:true,subtree:true});
+            hideAds();
+        }""")
+        page.on("popup", lambda popup: popup.close())
     _find_write_page(page, board_url)
     if site == "UAMI7" and not _select_uami_category(page):
         raise RuntimeError("UAMI7: 분류에서 '기타'를 선택하지 못했습니다. 임의 분류로 게시하지 않습니다.")
