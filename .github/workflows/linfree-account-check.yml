@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   account-check:
-    runs-on: ubuntu-24.04
+    runs-on: windows-latest
     timeout-minutes: 5
     env:
       LINFREE_USERNAME: ${{ secrets.LINFREE_USERNAME }}
@@ -30,13 +30,12 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install browser
+      - name: Install Playwright
         run: |
           python -m pip install --upgrade pip
           pip install playwright==1.55.0
-          python -m playwright install --with-deps chromium
-      - name: Verify authenticated login and point balance (read-only)
-        run: python ci/check_linfree_account.py
+      - name: Verify authenticated login and point balance in Microsoft Edge (read-only)
+        run: python linfree_account_check.py
       - name: Upload redacted account-check result
         if: always()
         uses: actions/upload-artifact@v4
