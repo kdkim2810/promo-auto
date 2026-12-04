@@ -107,7 +107,7 @@ jobs:
             $p = Start-Process -FilePath (Resolve-Path "dist/promo-auto.exe") -ArgumentList "--smoke-test" -PassThru -Wait
             if ($p.ExitCode -ne 0) { throw "Smoke launch $_ failed with exit code $($p.ExitCode)." }
             $report = Get-Content (Join-Path $probe "smoke-result.json") -Raw | ConvertFrom-Json
-            if (-not $report.passed -or -not $report.frozen -or $report.version -ne "\${{ steps.version.outputs.version }}") {
+            if (-not $report.passed -or -not $report.frozen -or $report.version -ne "${{ steps.version.outputs.version }}") {
               throw "Smoke launch $_ did not produce a valid frozen startup report."
             }
             Remove-Item -LiteralPath $probe -Recurse -Force
