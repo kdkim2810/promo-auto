@@ -722,7 +722,7 @@ def _attach_image(page, image_path, site, log=None):
                         upload_dialog_processed = True
                         confirm_page = None
                         confirm = None
-                        # Uploader can be a separate page or nested frame.
+                        # The uploader can be a separate page or nested frame.
                         confirm_deadline = time.monotonic() + 8
                         while time.monotonic() < confirm_deadline:
                             confirm_page, confirm = _find_image_confirm(context)
@@ -730,18 +730,8 @@ def _attach_image(page, image_path, site, log=None):
                                 break
                             target_page.wait_for_timeout(300)
                         if confirm is None:
-                                    candidate = confirm_frame.locator(
-                                        'input[type="button"][value="확인"], input[type="submit"][value="확인"]'
-                                    ).first
-                                    if _visible(candidate) and candidate.is_enabled():
-                                        confirm = candidate
-                                if confirm is not None:
-                                    break
-                            except Exception:
-                                continue
-                        if confirm is None:
                             if log:
-                                log(f"{site}: 사진 선택 완료 · 업로더의 정확한 '확인' 버튼을 찾지 못함")
+                                log(f"{site}: 사진 선택 완료 · 모든 브라우저 프레임에서 확인 버튼을 찾지 못함")
                             return False
                         try:
                             confirm.click(timeout=7000)
@@ -762,16 +752,7 @@ def _attach_image(page, image_path, site, log=None):
                                 pass
                             page.wait_for_timeout(300)
                         if log:
-                            log(f"{site}: 확인 버튼을 눌렀지만 에디터의 이미지 반영을 확인하지 못함")
-                        return False
-                        if editor_preview():
-                            return True
-                        try:
-                            text = (target_page.locator("body").inner_text(timeout=1000) or "").casefold()
-                            if any(x in text for x in ("업로드 완료", "첨부 완료", "삽입 완료")):
-                                return True
-                        except Exception:
-                            pass
+                            log(f"{site}: 확인 버튼 클릭 후에도 에디터 이미지 반영을 확인하지 못함")
                         return False
                     except Exception:
                         continue
