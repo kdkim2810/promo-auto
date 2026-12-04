@@ -207,5 +207,40 @@ class CaptchaStateTests(unittest.TestCase):
         self.assertTrue(issubclass(posting.PostSubmissionUncertain, RuntimeError))
 
 
+class ManualCaptchaPage:
+    def __init__(self):
+        self.waits = []
+        self.frames = []
+
+    def is_closed(self):
+        return False
+
+    def wait_for_timeout(self, milliseconds):
+        self.waits.append(milliseconds)
+
+    def locator(self, selector):
+        if selector == "body":
+            return FakeBody("자동등록방지 확인이 필요합니다")
+        raise AssertionError(f"Unexpected selector: {selector}")
+
+
+class ManualCaptchaHandoffTests(unittest.TestCase):
+    def test_operator_confirmation_hands_off_to_server_side_validation(self):
+        page = ManualCaptchaPage()
+        checkpoint_calls = []
+        def checkpoint(site, stage, url):
+            checkpoint_calls.append((site, stage, url))
+            return True
+
+        with patch("posting.time.monotonic", side_effect=[0, 1, 2]):
+            posting._human_checkpoint(
+                page, checkpoint, "프리베네", "등록 전 봇 확인",
+                timeout_seconds=180, force_manual=True
+            )
+
+        self.assertEqual(len(checkpoint_calls), 1)
+        self.assertIn(1200, page.waits)
+
+
 if __name__ == "__main__":
     unittest.main()
