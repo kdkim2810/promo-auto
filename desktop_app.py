@@ -61,14 +61,10 @@ class PromoAuto:
         buttons.pack(pady=8)
         self.run_btn = ttk.Button(buttons, text="브라우저 열기 / 다시 열기", command=self.start)
         self.run_btn.pack(side="left", padx=4)
-        self.image_btn = ttk.Button(buttons, text="홍보 이미지 선택", command=self.choose_image)
-        self.image_btn.pack(side="left", padx=4)
         self.post_btn = ttk.Button(buttons, text="5개 사이트 게시 시작", command=self.start_posting, state="disabled")
         self.post_btn.pack(side="left", padx=4)
         self.retry_failed_btn = ttk.Button(buttons, text="실패 사이트만 재등록", command=self.retry_failed, state="disabled")
         self.retry_failed_btn.pack(side="left", padx=4)
-        self.retry_btn = ttk.Button(buttons, text="린프리 재검사", command=self.retry_linfree, state="disabled")
-        self.retry_btn.pack(side="left", padx=4)
         self.login_btn = ttk.Button(buttons, text="선택 사이트 로그인", command=self.open_selected_login, state="disabled")
         self.login_btn.pack(side="left", padx=5)
         self.verify_login_btn = ttk.Button(buttons, text="로그인 상태 확인", command=self.verify_selected_login, state="disabled")
@@ -91,7 +87,7 @@ class PromoAuto:
         self.worker_running = False
         self.browser_ready = False
         self.closing = False
-        self.image_path = ""
+        self.image_path = r"C:\Users\kdkim\Desktop\game\gs.jpg"
         self.results_path = APP_DIR / "post-results.json"
         self.post_results = {name: {"status": "미등록", "url": ""} for name, _ in SITES}
         try:
@@ -102,9 +98,7 @@ class PromoAuto:
                     self.set_row(name, self._result_label(name))
         except Exception:
             pass
-        self.image_path_file = APP_DIR / "promo-image-path.txt"
-        if self.image_path_file.exists():
-            self.image_path = self.image_path_file.read_text(encoding="utf-8").strip()
+        self.image_path = r"C:\Users\kdkim\Desktop\game\gs.jpg"
 
     def write_log(self, text):
         with LOG.open("a", encoding="utf-8") as f:
@@ -136,20 +130,12 @@ class PromoAuto:
         failed = any(str(v.get("status", "")).startswith("실패") for v in self.post_results.values())
         self.root.after(0, lambda: self.retry_failed_btn.configure(state="normal" if self.browser_ready and failed else "disabled"))
 
-    def choose_image(self):
-        path = filedialog.askopenfilename(title="게시글에 첨부할 홍보 배너 선택",
-            filetypes=[("이미지 파일", "*.png *.jpg *.jpeg *.webp"), ("모든 파일", "*.*")])
-        if path:
-            self.image_path = path
-            self.image_path_file.write_text(path, encoding="utf-8")
-            self.set_status(f"홍보 이미지 선택됨: {Path(path).name}")
-
     def start_posting(self):
         if not self.browser_ready:
             messagebox.showinfo("브라우저 필요", "먼저 브라우저를 열어 로그인 상태를 확인하세요.")
             return
-        if not self.image_path or not Path(self.image_path).is_file():
-            messagebox.showwarning("홍보 이미지 필요", "홍보 이미지 선택 버튼으로 배너 원본을 한 번 지정하세요.")
+        if not Path(self.image_path).is_file():
+            messagebox.showerror("홍보 이미지 없음", f"고정 홍보 이미지 파일을 찾을 수 없습니다.\n{self.image_path}")
             return
         self.commands.put("post_all")
         self.set_status("5개 사이트 게시 준비 중...")
@@ -172,11 +158,41 @@ class PromoAuto:
         event.wait()
         return answer["ok"]
 
-    def retry_linfree(self):
-        if self.browser_ready:
-            self.retry_btn.configure(state="disabled")
-            self.commands.put("retry_linfree")
-            self.set_status("린프리 재검사 중...")
+    def login_checkpoint(self, site, url):
+        event = threading.Event()
+        answer = {"ok": False}
+        def ask():
+            answer["ok"] = messagebox.askokcancel(
+                f"{site} 로그인 필요",
+                f"{site} 로그인이 필요합니다.\n\n브라우저에서 로그인을 완료한 뒤 확인을 누르세요.\n{url}\n\n취소하면 이 사이트만 실패 처리하고 다음 사이트로 이동합니다."
+            )
+            event.set()
+        self.root.after(0, ask)
+        event.wait()
+        return answer["ok"]
+
+    def ensure_site_login(self, page, name, home_url):
+        page.goto(home_url, wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(800)
+        self.close_site_popups(page)
+        state = self.inspect_login_state(page, name, home_url)
+        if state == "로그인 확인됨":
+            return True
+        auto_result = self.auto_login(page, name, home_url)
+        self.write_log(f"{name} 자동 로그인 시도: {auto_result}")
+        state = self.inspect_login_state(page, name, home_url)
+        if state == "로그인 확인됨":
+            return True
+        login_url = LOGIN_URLS.get(name, home_url)
+        if not self.login_checkpoint(name, login_url):
+            self.set_status(f"{name}: 로그인 취소/실패 - 다음 사이트로 이동")
+            return False
+        # Revisit homepage after the user completes login; verify the session there.
+        page.goto(home_url, wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(1000)
+        self.close_site_popups(page)
+        state = self.inspect_login_state(page, name, home_url)
+        return state == "로그인 확인됨"
 
     def selected_site(self):
         selection = self.tree.selection()
@@ -244,8 +260,7 @@ class PromoAuto:
 
     def stop_browser(self):
         if self.worker_running:
-            self.retry_btn.configure(state="disabled")
-            self.close_browser_btn.configure(state="disabled")
+                        self.close_browser_btn.configure(state="disabled")
             self.commands.put("close")
 
     def inspect_page(self, page, name, url):
@@ -456,7 +471,6 @@ class PromoAuto:
                 page = context.pages[0] if context.pages else context.new_page()
                 page.on("dialog", lambda dialog: dialog.accept() if dialog.type == "alert" else dialog.dismiss())
                 self.browser_ready = True
-                self.root.after(0, lambda: self.retry_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.post_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.login_btn.configure(state="normal"))
@@ -482,9 +496,14 @@ class PromoAuto:
                         for name in targets:
                             if page.is_closed():
                                 break
-                            self.post_results[name] = {"status": "등록 진행 중", "url": ""}
+                            self.post_results[name] = {"status": "로그인 확인 중", "url": BOARD_URLS[name]}
                             self._save_results()
                             try:
+                                home_url = next(url for site_name, url in SITES if site_name == name)
+                                if not self.ensure_site_login(page, name, home_url):
+                                    raise RuntimeError("로그인 확인 실패 또는 사용자 로그인 취소")
+                                self.post_results[name] = {"status": "등록 진행 중", "url": ""}
+                                self._save_results()
                                 result_url = publish_one(page, name, BOARD_URLS[name], PROMO_TITLE, PROMO_BODY,
                                     self.image_path, self.captcha_checkpoint, self.write_log)
                                 self.post_results[name] = {"status": "게시 성공", "url": result_url}
@@ -522,8 +541,7 @@ class PromoAuto:
                             self.set_status("린프리 재검사 성공")
                         else:
                             self.set_status(f"린프리 재검사 결과: {detail}")
-                        self.root.after(0, lambda: self.retry_btn.configure(state="normal"))
-                    elif command == "close":
+                            elif command == "close":
                         break
 
                 context.close()
@@ -543,7 +561,6 @@ class PromoAuto:
             self.worker_running = False
             if not self.closing:
                 self.root.after(0, lambda: self.run_btn.configure(state="normal"))
-                self.root.after(0, lambda: self.retry_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.post_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.retry_failed_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="disabled"))
