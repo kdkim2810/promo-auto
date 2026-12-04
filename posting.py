@@ -573,32 +573,6 @@ def _verify_post(page, title, board_url, timeout_seconds=18):
         page.wait_for_timeout(700)
     return None
 
-def _select_uami_category(page):
-    # UAMI's board requires the category value "기타" before submission.
-    for selector in ('select[name="ca_name"]', 'select[name="wr_1"]', 'select[name="category"]'):
-        loc = page.locator(selector)
-        if loc.count() and _visible(loc):
-            options = loc.locator("option")
-            for i in range(options.count()):
-                option = options.nth(i)
-                if (option.inner_text() or "").strip() == "기타" or (option.get_attribute("value") or "").strip() == "기타":
-                    loc.select_option(label="기타")
-                    return True
-    labels = page.locator("label")
-    for i in range(min(labels.count(), 100)):
-        label = labels.nth(i)
-        if _visible(label) and (label.inner_text() or "").strip() == "기타":
-            label.click(timeout=3000)
-            return True
-    for selector in ('input[type="radio"][value="기타"]', 'input[type="radio"][data-label="기타"]'):
-        loc = page.locator(selector)
-        if loc.count() and _visible(loc):
-            loc.check(timeout=3000)
-            return True
-    return False
-
-
-
 def _uploader_dialog_visible(context):
     """Detect the CHEditor photo dialog anywhere in the current browser context."""
     for target_page in list(context.pages):
@@ -673,13 +647,7 @@ def _select_file_in_open_uploader(page, image):
 
 
 def _find_image_confirm(context):
-    """Find UAMI's exact CHEditor confirmation image in its owning iframe."""
-    exact_selectors = (
-        '#buttonWrapper > img:nth-child(1)',
-        'img.button[src="https://uami7.net/plugin/editor/cheditor5/icons/button/submit.gif"]',
-        'xpath=//*[@id="buttonWrapper"]/img[1]',
-        'xpath=/html/body/div[1]/div[3]/img[1]',
-    )
+    """Find a visible CHEditor confirmation control inside its owning iframe."""
 
     for target_page in list(context.pages):
         try:
@@ -687,21 +655,7 @@ def _find_image_confirm(context):
                 continue
         except Exception:
             continue
-        # Each selector is evaluated against each frame's own document.
-        # Do not call scroll_into_view_if_needed(), locator.click(), or any
-        # coordinate-based action for UAMI: the exact DOM element is clicked
-        # once by confirm_uploader_once() via element.click().
-        for frame in list(target_page.frames):
-            for exact_selector in exact_selectors:
-                try:
-                    exact_confirm = frame.locator(exact_selector).first
-                    if exact_confirm.count() and exact_confirm.is_visible():
-                        return target_page, exact_confirm
-                except Exception:
-                    continue
-
-        # Non-UAMI CHEditor fallback: only inspect frames that identify the
-        # photo uploader. Keep this separate from the exact UAMI selectors.
+        # Inspect each frame independently; never scroll the page to locate it.
         for frame in list(target_page.frames):
             try:
                 body_text = re.sub(r"\\s+", " ", frame.locator("body").inner_text(timeout=500) or "")
@@ -1441,8 +1395,6 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
                 pass
         page.on("popup", close_external_ad_popup)
     page = _find_write_page(page, board_url)
-    if site == "UAMI7" and not _select_uami_category(page):
-        raise RuntimeError("UAMI7: 분류에서 '기타'를 선택하지 못했습니다. 임의 분류로 게시하지 않습니다.")
     if not _fill_first(page, [
         'input[name="wr_subject"]', 'input#wr_subject',
         'input[name="subject"]', 'input[name="title"]',
