@@ -594,7 +594,7 @@ def _find_image_confirm(context):
                         if not _visible(candidate) or not candidate.is_enabled():
                             continue
                         label = " ".join(filter(None, [candidate.inner_text(timeout=350), candidate.get_attribute("value"), candidate.get_attribute("aria-label"), candidate.get_attribute("title")]))
-                        label = re.sub(r"\\s+", "", label).casefold()
+                        label = re.sub(r"\s+", "", label).casefold()
                         if label == "확인":
                             return target_page, candidate
                 except Exception:
@@ -878,11 +878,11 @@ def _linfree_current_points(page):
         body = page.locator("body").inner_text(timeout=2500) or ""
     except Exception:
         return None
-    normalized = re.sub(r"\\s+", " ", body)
+    normalized = re.sub(r"\s+", " ", body)
     patterns = (
-        r"MP\\s*\\(\\s*Member\\s*Point\\s*\\)\\s*[:：]?\\s*([0-9][0-9,]*)",
-        r"Member\\s*Point\\s*[:：]?\\s*([0-9][0-9,]*)",
-        r"회원\\s*포인트\\s*[:：]?\\s*([0-9][0-9,]*)\\s*P?",
+        r"MP\s*\(\s*Member\s*Point\s*\)\s*[:：]?\s*([0-9][0-9,]*)",
+        r"Member\s*Point\s*[:：]?\s*([0-9][0-9,]*)",
+        r"회원\s*포인트\s*[:：]?\s*([0-9][0-9,]*)\s*P?",
     )
     for pattern in patterns:
         match = re.search(pattern, normalized, re.I)
