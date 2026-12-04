@@ -335,11 +335,12 @@ def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240, force_
         # Allow the site's automatic verification to finish first. Only ask the
         # user after 20 seconds if a visible challenge is still blocking progress.
         if elapsed >= prompt_after:
-            submit = _submit_button(page)
-            if not force_manual and submit is not None and submit.is_enabled():
-                # The site may validate an automatic challenge only when the
-                # actual post form is submitted. Let the server be authoritative.
-                return
+            if not force_manual:
+                submit = _submit_button(page)
+                if submit is not None and submit.is_enabled():
+                    # The site may validate an automatic challenge only when the
+                    # actual post form is submitted. Let the server be authoritative.
+                    return
             if not prompted:
                 if not checkpoint(site, stage, page.url):
                     raise RuntimeError("사용자 인증 대기 중 작업이 취소되었습니다.")
