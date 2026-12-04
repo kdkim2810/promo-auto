@@ -138,6 +138,18 @@ def _captcha_visible(page):
         return False
 
 
+def _challenge_text_visible(page):
+    try:
+        text = (page.locator("body").inner_text(timeout=2500) or "").lower()
+    except Exception:
+        text = ""
+    markers = (
+        "verify you are human", "checking your browser", "complete the security check",
+        "사람인지 확인", "자동등록방지", "보안문자", "봇이 아닙니다", "인증을 완료"
+    )
+    return any(marker in text for marker in markers)
+
+
 def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=180):
     if not _captcha_visible(page):
         return
@@ -145,21 +157,19 @@ def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=180):
     while time.monotonic() < deadline:
         if not checkpoint(site, stage, page.url):
             raise RuntimeError("사용자 인증 대기 중 작업이 취소되었습니다.")
-        # Do not treat clicking the dialog's OK button as proof that the challenge passed.
-        # Wait for the challenge to disappear or for the site to navigate to its next step.
-        stable_clear = 0
-        for _ in range(10):
-            page.wait_for_timeout(500)
-            if page.is_closed():
-                raise RuntimeError("인증 대기 중 브라우저가 종료되었습니다.")
-            if not _captcha_visible(page):
-                stable_clear += 1
-            else:
-                stable_clear = 0
-            if stable_clear >= 4:
-                return
-        if not _captcha_visible(page):
+        # A CAPTCHA iframe may remain in the DOM after successful verification.
+        # Trust neither the dialog click nor iframe removal alone: allow provider
+        # callbacks/network activity to settle and ensure its blocking text clears.
+        page.wait_for_timeout(5000)
+        try:
+            page.wait_for_load_state("networkidle", timeout=8000)
+        except Exception:
+            pass
+        if page.is_closed():
+            raise RuntimeError("인증 대기 중 브라우저가 종료되었습니다.")
+        if not _challenge_text_visible(page):
             return
+        page.wait_for_timeout(1000)
     raise TimeoutError(f"{site}: 사람 인증이 {timeout_seconds}초 안에 완료된 것으로 확인되지 않았습니다.")
 
 
