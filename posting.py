@@ -14,6 +14,10 @@ BOARD_URLS = {
 
 LINFREE_ATTENDANCE_URL = "https://linfree.net/bbs/board.php?bo_table=attendance"
 
+
+class PostSubmissionUncertain(RuntimeError):
+    """The post submit action was triggered but publication could not be confirmed."""
+
 PROMO_TITLE = "☀️거상 프리서버 ☀️현존 최신팩!☑️상도기원 서버☑️ 12월01일 신규 오픈!☀️"
 PROMO_BODY = """☀️거상 프리서버 ☀️현존 최신팩!☑️상도기원 서버☑️ 12월01일 신규 오픈!☀️
 
@@ -263,7 +267,7 @@ def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240, force_
             return
         elapsed = timeout_seconds - max(0, deadline - time.monotonic())
         # Allow the site's automatic verification to finish first. Only ask the
-        # user after 75 seconds if a visible challenge is still blocking progress.
+        # user after 20 seconds if a visible challenge is still blocking progress.
         if elapsed >= prompt_after:
             submit = _submit_button(page)
             if not force_manual and submit is not None and submit.is_enabled():
@@ -274,7 +278,7 @@ def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240, force_
                 if not checkpoint(site, stage, page.url):
                     raise RuntimeError("사용자 인증 대기 중 작업이 취소되었습니다.")
                 prompted = True
-    raise TimeoutError(f"{site}: 자동 인증 대기 75초 후에도 인증 완료 상태를 확인하지 못했습니다.")
+    raise TimeoutError(f"{site}: 자동 인증 대기 후에도 인증 완료 상태를 확인하지 못했습니다.")
 
 
 def _submit_button(page):
@@ -715,41 +719,51 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
             pass
         page.wait_for_timeout(1200)
 
-    click_submit()
-    result_url = _verify_post(page, title, board_url, timeout_seconds=10)
-
-    # If the site kept the editor open and still shows a challenge, give its
-    # automatic verification one more short window and retry exactly once.
-    # Never repeat an uncertain submission after the post has appeared.
-    form_still_open = page.locator(
-        'input[name="wr_subject"], input#wr_subject, input[name="subject"], input[name="title"]'
-    ).count() > 0
-    if not result_url and form_still_open and _captcha_visible(page):
-        log(f"{site}: 등록 화면 유지 및 인증 표시 감지. 자동 검증 대기 후 1회 재시도")
-        _human_checkpoint(page, checkpoint, site, "등록 재시도 전 자동 인증", timeout_seconds=150)
-        click_submit()
+    try:
+            click_submit()
         result_url = _verify_post(page, title, board_url, timeout_seconds=10)
 
-    # A second rejection is the only point at which manual interaction is requested.
-    form_still_open = page.locator(
-        'input[name="wr_subject"], input#wr_subject, input[name="subject"], input[name="title"]'
-    ).count() > 0
-    if not result_url and form_still_open and _captcha_visible(page):
-        log(f"{site}: 자동 등록 재시도 후에도 인증이 남아 있어 수동 확인 대기")
-        _human_checkpoint(
-            page, checkpoint, site, "자동 인증 실패 후 수동 확인",
-            timeout_seconds=180, force_manual=True
+        # If the site kept the editor open and still shows a challenge, give its
+        # automatic verification one more short window and retry exactly once.
+        # Never repeat an uncertain submission after the post has appeared.
+        form_still_open = page.locator(
+            'input[name="wr_subject"], input#wr_subject, input[name="subject"], input[name="title"]'
+        ).count() > 0
+        if not result_url and form_still_open and _captcha_visible(page):
+            log(f"{site}: 등록 화면 유지 및 인증 표시 감지. 자동 검증 대기 후 1회 재시도")
+            _human_checkpoint(page, checkpoint, site, "등록 재시도 전 자동 인증", timeout_seconds=150)
+            click_submit()
+            result_url = _verify_post(page, title, board_url, timeout_seconds=10)
+
+        # A second rejection is the only point at which manual interaction is requested.
+        form_still_open = page.locator(
+            'input[name="wr_subject"], input#wr_subject, input[name="subject"], input[name="title"]'
+        ).count() > 0
+        if not result_url and form_still_open and _captcha_visible(page):
+            log(f"{site}: 자동 등록 재시도 후에도 인증이 남아 있어 수동 확인 대기")
+            _human_checkpoint(
+                page, checkpoint, site, "자동 인증 실패 후 수동 확인",
+                timeout_seconds=180, force_manual=True
+            )
+            click_submit()
+            result_url = _verify_post(page, title, board_url, timeout_seconds=10)
+
+        if not result_url:
+            try:
+                page_text = re.sub(r"\s+", " ", page.locator("body").inner_text(timeout=2500) or "")[:600]
+            except Exception:
+                page_text = ""
+            if page_text:
+                log(f"{site}: 게시 응답 페이지 내용: {page_text}")
+            raise PostSubmissionUncertain(
+            "등록 시도 후 게시 여부를 확인하지 못했습니다. 중복 등록 방지를 위해 자동 재시도를 차단했습니다."
         )
-        click_submit()
-        result_url = _verify_post(page, title, board_url, timeout_seconds=10)
 
-    if not result_url:
-        try:
-            page_text = re.sub(r"\\s+", " ", page.locator("body").inner_text(timeout=2500) or "")[:600]
-        except Exception:
-            page_text = ""
-        if page_text:
-            log(f"{site}: 게시 응답 페이지 내용: {page_text}")
-        raise RuntimeError("등록 여부를 확인하지 못했습니다. 중복 등록 방지를 위해 자동 재등록하지 않았습니다.")
+    except PostSubmissionUncertain:
+        raise
+    except Exception as exc:
+        raise PostSubmissionUncertain(
+            f"등록 시도 후 결과 확인 필요: {str(exc)[:300]}"
+        ) from exc
     log(f"{site} 게시 완료 확인: {result_url} (이미지 첨부: {'예' if image_attached else '아니오'})")
     return result_url
