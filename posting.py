@@ -1048,6 +1048,9 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
 def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None, attendance_state_path=None):
     original_page = page
     if site == "린프리":
+        # The worker reuses one Edge tab across boards; load Linfree home first.
+        page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(800)
         initial_points = _linfree_current_points(page)
         if initial_points is not None and initial_points >= 200:
             log(f"린프리: 로그인 직후 MP {initial_points}P 확인 · 출석 없이 바로 게시글 작성")
