@@ -1,6 +1,8 @@
 name: Promo site access check
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
   schedule:
     - cron: "17 23 * * *" # 08:17 KST daily
