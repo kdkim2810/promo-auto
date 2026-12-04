@@ -506,8 +506,8 @@ def _linfree_attendance(page, username, log, wait_seconds=75):
                 row = item.locator(
                     "xpath=ancestor::div[contains(concat(' ',normalize-space(@class),' '),' attend_info_box ')][1]"
                 )
-                row_text = re.sub(r"\\s+", " ", row.inner_text(timeout=1500) or "")
-                if "지급 완료" in row_text and re.search(r"100\\s*P", row_text, re.I):
+                row_text = re.sub(r"\s+", " ", row.inner_text(timeout=1500) or "")
+                if "지급 완료" in row_text and re.search(r"100\s*P", row_text, re.I):
                     return True
             except Exception:
                 continue
@@ -552,7 +552,7 @@ def _linfree_attendance(page, username, log, wait_seconds=75):
         if page.is_closed():
             raise RuntimeError("린프리: 출석 후 포인트 반영 대기 중 브라우저가 종료되었습니다.")
         page.wait_for_timeout(min(5, max(1, int((deadline - time.monotonic()) * 1000 / 1000))) * 1000)
-    log("린프리: 출석 후 75초 포인트 반영 대기 완료. 게시글 작성 진행")
+    log(f"린프리: 출석 후 {wait_seconds}초 포인트 반영 대기 완료. 게시글 작성 진행")
 
 def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None):
     if site == "린프리":
