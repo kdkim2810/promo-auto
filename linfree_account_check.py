@@ -39,7 +39,7 @@ def main():
             login_id = page.locator('input[name="mb_id"]')
             if login_id.count() == 0:
                 try:
-                    diagnostic_body = re.sub(r"\\s+", " ", page.locator("body").inner_text(timeout=3000) or "")
+                    diagnostic_body = re.sub(r"\s+", " ", page.locator("body").inner_text(timeout=3000) or "")
                 except Exception:
                     diagnostic_body = ""
                 raise RuntimeError(
