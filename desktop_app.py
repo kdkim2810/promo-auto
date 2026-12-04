@@ -141,7 +141,7 @@ class PromoAuto:
                 if name in saved and isinstance(saved[name], dict):
                     self.post_results[name] = saved[name]
                     old_status = str(self.post_results[name].get("status", ""))
-                    if old_status in ("로그인 확인 중", "등록 진행 중"):
+                    if old_status in ("로그인 확인 중", "접속 중", "등록 진행 중"):
                         self.post_results[name]["status"] = "확인 필요 (이전 실행 중단)"
                     self.set_row(name, self._result_label(name))
         except Exception:
@@ -280,21 +280,6 @@ class PromoAuto:
                 return False
         return answer["ok"]
 
-    def login_checkpoint(self, site, url):
-        event = threading.Event()
-        answer = {"ok": False}
-        def ask():
-            answer["ok"] = messagebox.askokcancel(
-                f"{site} 로그인 필요",
-                f"{site} 로그인이 필요합니다.\n\n브라우저에서 로그인을 완료한 뒤 확인을 누르세요.\n{url}\n\n취소하면 이 사이트만 실패 처리하고 다음 사이트로 이동합니다."
-            )
-            event.set()
-        self.root.after(0, ask)
-        while not event.wait(0.25):
-            if self.stop_event.is_set():
-                return False
-        return answer["ok"]
-
     @staticmethod
     def _is_access_challenge(page):
         try:
@@ -326,34 +311,6 @@ class PromoAuto:
                 deadline = time.monotonic() + 120
             page.wait_for_timeout(1500)
         return not self._is_access_challenge(page)
-
-    def ensure_site_login(self, page, name, home_url):
-        # No login-state detection loop. Open the site, try saved credentials once,
-        # then hand control to the user only if the login form still needs attention.
-        page.goto(home_url, wait_until="domcontentloaded", timeout=45000)
-        if not self.wait_for_site_ready(page, name):
-            return False
-        page.wait_for_timeout(700)
-        self.close_site_popups(page)
-        auto_result = self.auto_login(page, name, home_url)
-        self.write_log(f"{name} 자동 로그인 시도 결과: {auto_result}")
-        if "로그인 완료" in str(auto_result) or "로그인 성공" in str(auto_result):
-            return True
-        login_url = LOGIN_URLS.get(name, home_url)
-        page.goto(login_url, wait_until="domcontentloaded", timeout=45000)
-        if not self.wait_for_site_ready(page, name):
-            return False
-        page.wait_for_timeout(500)
-        self.close_site_popups(page)
-        if not self.login_checkpoint(name, login_url):
-            self.set_status(f"{name}: 사용자가 로그인을 취소했습니다.")
-            return False
-        # User confirmed the login action. Proceed to the board and let the
-        # server response to the write form determine whether the session is valid.
-        page.goto(home_url, wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(700)
-        self.close_site_popups(page)
-        return True
 
     def selected_site(self):
         selection = self.tree.selection()
@@ -1020,7 +977,6 @@ class PromoAuto:
                 self.root.after(0, lambda: self.selected_post_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.retry_failed_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="disabled"))
-                self.root.after(0, lambda: self.linfree_points_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.linfree_points_btn.configure(state="disabled"))
                 self.set_status("브라우저 종료됨")
 
