@@ -66,28 +66,66 @@ def _visible(locator):
 
 def _find_write_page(page, board_url):
     page.goto(board_url, wait_until="domcontentloaded", timeout=30000)
-    page.wait_for_timeout(900)
+    page.wait_for_timeout(1800)
+    try:
+        page.wait_for_load_state("networkidle", timeout=6000)
+    except Exception:
+        pass
     selectors = [
+        '#bo_list .btn_bo_user a', '.btn_bo_user a', 'a.btn_write',
+        'a#btn_write', 'button#btn_write', '.btn_write a',
+        'a[title*="글쓰기"]', 'button[title*="글쓰기"]',
+        'a[aria-label*="글쓰기"]', 'button[aria-label*="글쓰기"]',
         'a:has-text("글쓰기")', 'button:has-text("글쓰기")',
+        'input[type="button"][value*="글쓰기"]',
         'a:has-text("쓰기")', 'button:has-text("쓰기")',
-        'a[href*="write.php"]', 'a[href*="wr_id="][href*="mode=write"]',
+        'a[href*="write.php"]', 'a[href*="mode=write"]',
         'a[onclick*="write"]'
     ]
     for selector in selectors:
         loc = page.locator(selector)
-        for i in range(min(loc.count(), 8)):
+        for i in range(min(loc.count(), 15)):
             item = loc.nth(i)
-            if _visible(item):
-                href = item.get_attribute("href")
+            if not _visible(item):
+                continue
+            href = item.get_attribute("href")
+            try:
                 if href and href.startswith("javascript:"):
-                    item.click(timeout=4000)
+                    item.click(timeout=5000)
                 elif href:
                     page.goto(urljoin(page.url, href), wait_until="domcontentloaded", timeout=30000)
                 else:
-                    item.click(timeout=4000)
-                page.wait_for_timeout(700)
+                    item.click(timeout=5000)
+                page.wait_for_timeout(1300)
+                if page.locator('input[name="wr_subject"], input#wr_subject, input[name="subject"], input[name="title"]').count():
+                    return
+                if "write" in page.url.lower() or "mode=write" in page.url.lower():
+                    return
+            except Exception:
+                continue
+    controls = page.locator('a,button,input[type="button"],input[type="submit"],[role="button"]')
+    for i in range(min(controls.count(), 250)):
+        item = controls.nth(i)
+        if not _visible(item):
+            continue
+        try:
+            label = " ".join(filter(None, [
+                item.inner_text(), item.get_attribute("value"), item.get_attribute("title"),
+                item.get_attribute("aria-label"), item.get_attribute("class"),
+                item.get_attribute("href"), item.get_attribute("onclick")
+            ])).strip().lower()
+        except Exception:
+            label = ""
+        if any(word in label for word in ("글쓰기", "글 작성", "게시글 작성", "btn_write", "write.php", "mode=write")):
+            href = item.get_attribute("href")
+            if href and not href.startswith("javascript:"):
+                page.goto(urljoin(page.url, href), wait_until="domcontentloaded", timeout=30000)
+            else:
+                item.click(timeout=5000)
+            page.wait_for_timeout(1300)
+            if page.locator('input[name="wr_subject"], input#wr_subject, input[name="subject"], input[name="title"]').count():
                 return
-    raise RuntimeError("게시판에서 '글쓰기' 버튼을 찾지 못했습니다. 로그인 또는 게시판 권한을 확인하세요.")
+    raise RuntimeError(f"게시판 글쓰기 버튼을 찾지 못했습니다. 현재 URL: {page.url} | 페이지 제목: {page.title()}")
 
 
 def _fill_first(page, selectors, value):
@@ -242,38 +280,75 @@ def _select_uami_category(page):
 def _attach_image(page, image_path, site):
     if not image_path or not Path(image_path).is_file():
         raise RuntimeError(f"{site}: 홍보 이미지 파일을 찾지 못했습니다: {image_path}")
+    expected = Path(image_path).name.lower()
+
+    def attach_and_verify(item):
+        item.set_input_files(image_path, timeout=15000)
+        page.wait_for_timeout(1800)
+        try:
+            names = item.evaluate("(el) => Array.from(el.files || []).map(f => f.name.toLowerCase())")
+            if expected in names:
+                return True
+        except Exception:
+            pass
+        all_inputs = page.locator('input[type="file"]')
+        for j in range(all_inputs.count()):
+            try:
+                names = all_inputs.nth(j).evaluate("(el) => Array.from(el.files || []).map(f => f.name.toLowerCase())")
+                if expected in names:
+                    return True
+            except Exception:
+                continue
+        return False
+
     inputs = page.locator('input[type="file"]')
     for i in range(inputs.count()):
         item = inputs.nth(i)
         try:
             accept = (item.get_attribute("accept") or "").lower()
-            if not accept or "image" in accept:
-                item.set_input_files(image_path, timeout=10000)
+            if accept and not any(x in accept for x in ("image", "*/*")):
+                continue
+            if attach_and_verify(item):
                 return True
         except Exception:
             continue
-    # Some editors create the file input only after the user-facing image/add button is clicked.
-    labels = page.locator("button, a, label, [role=button]")
-    keywords = ("사진 추가", "이미지 추가", "사진첨부", "이미지첨부", "파일첨부", "사진", "이미지")
-    for i in range(min(labels.count(), 100)):
+
+    labels = page.locator("button, a, label, [role=button], input[type=button]")
+    keywords = ("사진 추가", "이미지 추가", "사진첨부", "이미지첨부",
+                "파일첨부", "첨부파일", "파일 선택", "사진", "이미지", "찾아보기")
+    for i in range(min(labels.count(), 150)):
         item = labels.nth(i)
         if not _visible(item):
             continue
-        text = (item.inner_text() or item.get_attribute("aria-label") or item.get_attribute("title") or "").strip()
+        try:
+            text = (item.inner_text() or item.get_attribute("aria-label") or
+                    item.get_attribute("title") or item.get_attribute("value") or "").strip()
+        except Exception:
+            text = ""
         if not any(word in text for word in keywords):
             continue
         try:
-            with page.expect_file_chooser(timeout=2500) as chooser_info:
-                item.click(timeout=3000)
-            chooser_info.value.set_files(image_path, timeout=10000)
-            return True
+            with page.expect_file_chooser(timeout=3500) as chooser_info:
+                item.click(timeout=4000)
+            chooser_info.value.set_files(image_path, timeout=15000)
+            page.wait_for_timeout(1800)
+            all_inputs = page.locator('input[type="file"]')
+            for j in range(all_inputs.count()):
+                try:
+                    names = all_inputs.nth(j).evaluate("(el) => Array.from(el.files || []).map(f => f.name.toLowerCase())")
+                    if expected in names:
+                        return True
+                except Exception:
+                    continue
         except Exception:
-            # Click may reveal a hidden input rather than opening a native chooser.
-            inputs = page.locator('input[type="file"]')
-            if inputs.count():
-                inputs.last.set_input_files(image_path, timeout=10000)
-                return True
-    raise RuntimeError(f"{site}: 사진 추가 컨트롤을 찾지 못해 홍보 이미지를 첨부하지 못했습니다. 이미지 없이 게시하지 않습니다.")
+            all_inputs = page.locator('input[type="file"]')
+            for j in range(all_inputs.count()):
+                try:
+                    if attach_and_verify(all_inputs.nth(j)):
+                        return True
+                except Exception:
+                    continue
+    raise RuntimeError(f"{site}: 첨부파일 업로드를 확인하지 못했습니다. 이미지 없이 게시하지 않습니다.")
 
 
 def publish_one(page, site, board_url, title, body, image_path, checkpoint, log):
