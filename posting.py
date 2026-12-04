@@ -240,12 +240,18 @@ def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240):
         if _captcha_satisfied(page):
             return
         elapsed = timeout_seconds - max(0, deadline - time.monotonic())
-        # Give the site's automatic verification time to finish before asking
-        # the user to interact. Several of these boards pass after a delay alone.
-        if not prompted and elapsed >= prompt_after:
-            if not checkpoint(site, stage, page.url):
-                raise RuntimeError("사용자 인증 대기 중 작업이 취소되었습니다.")
-            prompted = True
+        # After the site's normal auto-check window, let the server validate
+        # the challenge through the actual submit action when the form is ready.
+        # This avoids waiting for an iframe to disappear when its success state
+        # is represented only by a provider-side callback.
+        if elapsed >= prompt_after:
+            submit = _submit_button(page)
+            if submit is not None and submit.is_enabled():
+                return
+            if not prompted:
+                if not checkpoint(site, stage, page.url):
+                    raise RuntimeError("사용자 인증 대기 중 작업이 취소되었습니다.")
+                prompted = True
     raise TimeoutError(f"{site}: 자동/수동 인증이 {timeout_seconds}초 안에 완료된 것으로 확인되지 않았습니다.")
 
 
@@ -456,42 +462,42 @@ def _linfree_attendance(page, username, log, wait_seconds=75):
                 continue
         return False
 
-    if has_today_attendance():
+    already_attended = has_today_attendance()
+    if already_attended:
         log("린프리: 오늘 출석 및 100P 지급 내역 확인됨")
-        return
+    else:
+        button = page.locator("#btn_submit")
+        if not _visible(button) or not button.is_enabled():
+            raise RuntimeError("린프리: 출석부의 '출석' 버튼을 찾지 못했거나 비활성 상태입니다.")
+        try:
+            with page.expect_response(
+                lambda response: "write_update.php" in response.url and response.request.method == "POST",
+                timeout=25000
+            ) as response_info:
+                button.click(timeout=8000)
+            response = response_info.value
+            if response.status >= 400:
+                raise RuntimeError(f"린프리 출석 요청 HTTP 오류: {response.status}")
+        except Exception as exc:
+            if "HTTP 오류" in str(exc):
+                raise
+            # Some versions return a JavaScript alert/redirect without a normal
+            # Playwright response event; the account-specific attendance row
+            # remains the source of truth.
+            log(f"린프리: 출석 응답 대기 후 페이지 상태 재확인 ({str(exc)[:100]})")
 
-    button = page.locator("#btn_submit")
-    if not _visible(button) or not button.is_enabled():
-        raise RuntimeError("린프리: 출석부의 '출석' 버튼을 찾지 못했거나 비활성 상태입니다.")
-    try:
-        with page.expect_response(
-            lambda response: "write_update.php" in response.url and response.request.method == "POST",
-            timeout=25000
-        ) as response_info:
-            button.click(timeout=8000)
-        response = response_info.value
-        if response.status >= 400:
-            raise RuntimeError(f"린프리 출석 요청 HTTP 오류: {response.status}")
-    except Exception as exc:
-        if "HTTP 오류" in str(exc):
-            raise
-        # Some versions return a JavaScript alert/redirect without a normal
-        # Playwright response event; the account-specific attendance row below
-        # remains the source of truth.
-        log(f"린프리: 출석 응답 대기 후 페이지 상태 재확인 ({str(exc)[:100]})")
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=10000)
+        except Exception:
+            pass
+        page.wait_for_timeout(1800)
+        if not has_today_attendance():
+            page.goto(LINFREE_ATTENDANCE_URL, wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_timeout(1200)
+        if not has_today_attendance():
+            raise RuntimeError("린프리: 출석 버튼을 눌렀지만 계정의 오늘 출석 및 100P 지급 내역을 확인하지 못했습니다. 게시글 작성은 중단합니다.")
 
-    try:
-        page.wait_for_load_state("domcontentloaded", timeout=10000)
-    except Exception:
-        pass
-    page.wait_for_timeout(1800)
-    if not has_today_attendance():
-        page.goto(LINFREE_ATTENDANCE_URL, wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(1200)
-    if not has_today_attendance():
-        raise RuntimeError("린프리: 출석 버튼을 눌렀지만 계정의 오늘 출석 및 100P 지급 내역을 확인하지 못했습니다. 게시글 작성은 중단합니다.")
-
-    log(f"린프리: 오늘 출석 및 100P 지급 확인. 포인트 반영 대기 {wait_seconds}초 시작")
+    log(f"린프리: 오늘 출석 확인. 게시글 전 포인트 반영 대기 {wait_seconds}초 시작")
     remaining = wait_seconds
     while remaining > 0:
         if page.is_closed():
