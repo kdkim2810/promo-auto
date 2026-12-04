@@ -667,18 +667,17 @@ def _find_image_confirm(context):
                 continue
             if "내 PC 사진 넣기" not in body_text and not ("사진 추가" in body_text and "최대" in body_text):
                 continue
-            # UAMI CHEditor5's 확인 control is the exact legacy image supplied
-            # by the site. Click that image directly (no locator.click/scroll
-            # behavior); the click bubbles to its enclosing legacy handler.
-            exact_confirm = frame.locator(
-                'img.button[src="https://uami7.net/plugin/editor/cheditor5/icons/button/submit.gif"]'
-            )
-            for confirm_index in range(min(exact_confirm.count(), 5)):
-                confirm_image = exact_confirm.nth(confirm_index)
+            # UAMI CHEditor5 confirmation image: use the exact XPath supplied
+            # from the live dialog. Return it without clicking; the caller
+            # performs exactly one DOM click, avoiding Playwright auto-scroll.
+            for exact_selector in (
+                "xpath=/html/body/div[1]/div[3]/img[1]",
+                'img.button[src="https://uami7.net/plugin/editor/cheditor5/icons/button/submit.gif"]',
+            ):
                 try:
-                    if confirm_image.is_visible() and confirm_image.is_enabled():
-                        confirm_image.evaluate("(el) => el.click()")
-                        return target_page, confirm_image
+                    exact_confirm = frame.locator(exact_selector)
+                    if exact_confirm.count() and exact_confirm.first.is_visible():
+                        return target_page, exact_confirm.first
                 except Exception:
                     continue
             for selector in ('button', 'input[type="button"]', 'input[type="submit"]', '[role="button"]', 'a', '[onclick]'):
@@ -861,7 +860,20 @@ def _attach_image(page, image_path, site, log=None):
             return None
         upload_dialog_processed = True
         try:
-            confirm.click(timeout=7000)
+            # The UAMI confirmation is an image, not a real button. Dispatch
+            # one DOM click directly so Playwright never scrolls the dialog.
+            is_uami_confirm = False
+            try:
+                is_uami_confirm = bool(confirm.evaluate("""el =>
+                    el.matches('img.button') &&
+                    (el.getAttribute('src') || '').includes('/cheditor5/icons/button/submit.gif')
+                """))
+            except Exception:
+                pass
+            if is_uami_confirm:
+                confirm.evaluate("(el) => el.click()")
+            else:
+                confirm.click(timeout=7000)
         except Exception as exc:
             if log:
                 log(f"{site}: 사진 업로더 확인 버튼 클릭 실패: {str(exc)[:140]}")
