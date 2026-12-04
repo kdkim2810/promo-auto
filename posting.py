@@ -344,6 +344,14 @@ def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240, force_
                 if not checkpoint(site, stage, page.url):
                     raise RuntimeError("사용자 인증 대기 중 작업이 취소되었습니다.")
                 prompted = True
+                # The operator has explicitly confirmed completing the challenge.
+                # Some providers keep their iframe visible after success or expose
+                # no readable token to the page. Hand control back to the normal
+                # submit path once; the site's server response remains authoritative.
+                page.wait_for_timeout(1200)
+                if _captcha_satisfied(page):
+                    return
+                return
     raise TimeoutError(f"{site}: 자동 인증 대기 후에도 인증 완료 상태를 확인하지 못했습니다.")
 
 
