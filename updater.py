@@ -8,7 +8,7 @@ import urllib.request
 from pathlib import Path
 
 APP_VERSION = "1.0.0"
-REPOSITORY = "kdkim2810/wow-inven-notifier"
+REPOSITORY = "kdkim2810/WowInvenSearch-releases"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=30"
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "PromoAuto"
 UPDATE_DIR = APP_DIR / "update"
@@ -117,11 +117,22 @@ def check_for_updates():
         if not latest or _version_tuple(latest) <= _version_tuple(APP_VERSION):
             return False
 
-        url = manifest.get("download_url")
+        expected_url = f"https://github.com/{REPOSITORY}/releases/download/promo-v{latest}/promo-auto.exe"
+        url = manifest.get("url")
         sha256 = manifest.get("sha256")
         size = manifest.get("size")
-        if not url or not sha256 or not size:
-            raise ValueError("업데이트 정보가 불완전합니다.")
+        if (
+            manifest.get("schema") != 1
+            or manifest.get("channel") != "stable"
+            or manifest.get("kind") != "onefile"
+            or url != expected_url
+            or not isinstance(sha256, str)
+            or len(sha256) != 64
+            or any(ch not in "0123456789abcdef" for ch in sha256.lower())
+            or type(size) is not int
+            or not 1024 <= size <= 150 * 1024 * 1024
+        ):
+            raise ValueError("업데이트 정보 검증에 실패했습니다.")
 
         UPDATE_DIR.mkdir(parents=True, exist_ok=True)
         staged = UPDATE_DIR / "promo-auto-new.exe"
