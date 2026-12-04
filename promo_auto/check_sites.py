@@ -35,6 +35,8 @@ CHALLENGE_MARKERS = [
     "보안 확인을 진행",
 ]
 MAX_ATTEMPTS = 2
+MIN_RENDER_WAIT_MS = 3000
+CHALLENGE_RECHECK_WAIT_MS = 6000
 
 
 def probe_network(url):
@@ -88,17 +90,28 @@ def check_site(browser, site):
         try:
             context = browser.new_context(**kwargs)
             page = context.new_page()
-            response = page.goto(site["url"], wait_until="domcontentloaded", timeout=12000)
-            page.wait_for_timeout(700)
+            response = page.goto(site["url"], wait_until="domcontentloaded", timeout=20000)
+            # Do not classify an intermediate anti-bot/loading page immediately.
+            page.wait_for_timeout(MIN_RENDER_WAIT_MS)
             status = response.status if response else None
+
+            def read_page_state():
+                title = page.title()
+                try:
+                    text = page.locator("body").inner_text(timeout=5000)
+                except Exception:
+                    text = ""
+                searchable_text = (title + "\\n" + text + "\\n" + page.url).lower()
+                return title, text, searchable_text
+
+            title, body, searchable = read_page_state()
+            if any(marker in searchable for marker in CHALLENGE_MARKERS):
+                page.wait_for_timeout(CHALLENGE_RECHECK_WAIT_MS)
+                title, body, searchable = read_page_state()
+
             item["browser_status"] = status
             item["final_url"] = page.url
-            item["title"] = page.title()
-            try:
-                body = page.locator("body").inner_text(timeout=3000)
-            except Exception:
-                body = ""
-            searchable = (item["title"] + "\n" + body + "\n" + page.url).lower()
+            item["title"] = title
 
             if any(marker in searchable for marker in CHALLENGE_MARKERS):
                 item["access_status"] = "봇 확인 화면(추가 인증 필요)"
