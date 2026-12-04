@@ -211,6 +211,7 @@ class ManualCaptchaPage:
     def __init__(self):
         self.waits = []
         self.frames = []
+        self.url = "https://freebene.com/bbs/write.php"
 
     def is_closed(self):
         return False
