@@ -732,8 +732,10 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
             window.open = function(url, name, features) {
                 try {
                     const target = new URL(String(url || ''), location.href);
-                    const adLike = /(^|[\\/_.-])(ad|ads|advert|banner|click)([\\/_.-]|$)/i.test(target.href);
-                    if (target.origin !== location.origin && adLike) return null;
+                    const resource = target.hostname + target.pathname + target.search;
+                    const uploadLike = /(photo|image|upload|attach|editor|file)/i.test(resource);
+                    const adLike = /(^|[\\/_.-])(ad|ads|advert|banner|popup|popunder|click)([\\/_.-]|$)|doubleclick|googlesyndication|adservice|popads/i.test(resource);
+                    if (adLike && !uploadLike) return null;
                 } catch (_) {}
                 return originalOpen.call(window, url, name, features);
             };
@@ -757,10 +759,16 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
                 pass
             try:
                 from urllib.parse import urlparse
-                from urllib.parse import urlparse as _urlparse
                 origin = urlparse(page.url)
-                target = _urlparse(popup.url)
-                if target.scheme in ("http", "https") and target.netloc and target.netloc != origin.netloc:
+                target = urlparse(popup.url)
+                resource = (target.netloc + target.path + target.query).lower()
+                upload_like = re.search(r"(photo|image|upload|attach|editor|file)", resource)
+                ad_like = re.search(
+                    r"(^|[\\/_.&=-])(ad|ads|advert|banner|popup|popunder|click)([\\/_.&=-]|$)"
+                    r"|doubleclick|googlesyndication|adservice|popads",
+                    resource
+                )
+                if target.scheme in ("http", "https") and ad_like and not upload_like:
                     popup.close()
             except Exception:
                 pass
