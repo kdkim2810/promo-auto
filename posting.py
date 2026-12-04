@@ -746,7 +746,7 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
     if site == "오락실":
         # Hide known ad overlays, but preserve same-origin popup windows because
         # the editor's photo/file button may open its uploader in a popup.
-        page.add_init_script("""() => {
+        page.context.add_init_script("""() => {
             const originalOpen = window.open;
             window.open = function(url, name, features) {
                 try {
