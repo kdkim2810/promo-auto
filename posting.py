@@ -584,7 +584,11 @@ def _attach_image(page, image_path, site):
     selectors = [
         'button[title="사진"]', 'a[title="사진"]', '[role="button"][title="사진"]',
         'button[aria-label="사진"]', 'a[aria-label="사진"]',
+        'button[title*="사진"]', 'a[title*="사진"]',
+        'button[title*="첨부"]', 'a[title*="첨부"]',
         'button:has-text("사진")', 'a:has-text("사진")',
+        'span:has-text("사진")', 'div[role="button"]:has-text("사진")',
+        'img[alt*="사진"]', 'img[title*="사진"]',
         '[role="button"]:has-text("사진")',
         'button:has-text("첨부파일")', 'a:has-text("첨부파일")',
         '[role="button"]:has-text("첨부파일")',
