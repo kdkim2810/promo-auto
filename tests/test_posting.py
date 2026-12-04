@@ -260,6 +260,77 @@ class FakeCaptchaPage:
         raise AssertionError(f"Unexpected selector: {selector}")
 
 
+class LinfreePointParsingTests(unittest.TestCase):
+    class Page:
+        def __init__(self, text):
+            self.text = text
+        def locator(self, selector):
+            return FakeBody(self.text)
+
+    def test_reads_member_point_balance_from_login_header(self):
+        self.assertEqual(
+            posting._linfree_current_points(self.Page("로그아웃 MP(Member Point) 200 마이페이지")),
+            200
+        )
+
+    def test_reads_formatted_member_point_balance(self):
+        self.assertEqual(
+            posting._linfree_current_points(self.Page("MP ( Member Point ) : 1,200")),
+            1200
+        )
+
+    def test_unknown_balance_is_not_guessed(self):
+        self.assertIsNone(posting._linfree_current_points(self.Page("로그인 마이페이지")))
+
+
+class ImageConfirmDiscoveryTests(unittest.TestCase):
+    class Control:
+        def __init__(self, label):
+            self.label = label
+        def is_visible(self):
+            return True
+        def is_enabled(self):
+            return True
+        def inner_text(self, timeout=None):
+            return self.label
+        def get_attribute(self, name):
+            return None
+
+    class Controls:
+        def __init__(self, items):
+            self.items = items
+        def count(self):
+            return len(self.items)
+        def nth(self, index):
+            return self.items[index]
+
+    class Frame:
+        def __init__(self, controls):
+            self.controls = controls
+        def locator(self, selector):
+            return self.controls if selector == "button" else ImageConfirmDiscoveryTests.Controls([])
+
+    class Page:
+        def __init__(self, frames):
+            self.frames = frames
+        def is_closed(self):
+            return False
+
+    class Context:
+        def __init__(self, pages):
+            self.pages = pages
+
+    def test_finds_exact_confirm_button_in_separate_uploader_page(self):
+        post_page = self.Page([self.Frame(self.Controls([]))])
+        confirm = self.Control("확인")
+        uploader_page = self.Page([self.Frame(self.Controls([self.Control("사진 추가"), confirm]))])
+        found_page, found_control = posting._find_image_confirm(
+            self.Context([post_page, uploader_page])
+        )
+        self.assertIs(found_page, uploader_page)
+        self.assertIs(found_control, confirm)
+
+
 class CaptchaStateTests(unittest.TestCase):
     def test_no_challenge_is_ready_to_submit(self):
         page = FakeCaptchaPage("게시글 작성")
