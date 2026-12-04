@@ -41,8 +41,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-desktop.txt
+      - name: Compile-check application modules
+        run: python -m py_compile desktop_app.py updater.py
       - name: Build standalone executable
-        run: pyinstaller --noconfirm --clean --onefile --windowed --name promo-auto desktop_app.py
+        run: pyinstaller --noconfirm --clean --onefile --windowed --collect-all keyring --hidden-import keyring.backends.Windows --hidden-import win32ctypes.pywin32 --name promo-auto desktop_app.py
       - name: Generate update manifest
         shell: pwsh
         run: |
