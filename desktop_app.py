@@ -630,6 +630,18 @@ class PromoAuto:
         try:
             if page.is_closed():
                 return None
+            # When a site's editor or uploader opens a same-origin popup, capture
+            # the newest live page rather than the original homepage tab.
+            try:
+                live = [candidate for candidate in page.context.pages if not candidate.is_closed()]
+                if len(live) > 1:
+                    from urllib.parse import urlparse
+                    origin = urlparse(page.url).netloc
+                    newest = live[-1]
+                    if urlparse(newest.url).netloc == origin:
+                        page = newest
+            except Exception:
+                pass
             folder = APP_DIR / "diagnostics"
             folder.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
