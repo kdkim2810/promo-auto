@@ -34,8 +34,8 @@ class PromoAuto:
     def __init__(self, root):
         self.root = root
         root.title(f"Promo Auto v{APP_VERSION} - 게시글 자동 등록")
-        root.geometry("820x610")
-        root.minsize(740, 560)
+        root.geometry("1180x680")
+        root.minsize(1050, 620)
         root.protocol("WM_DELETE_WINDOW", self.close_app)
         APP_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -49,7 +49,7 @@ class PromoAuto:
         self.tree.heading("state", text="사이트")
         self.tree.heading("detail", text="게시 결과 / URL")
         self.tree.column("state", width=150, anchor="center")
-        self.tree.column("detail", width=560)
+        self.tree.column("detail", width=900)
         self.tree.pack(fill="both", expand=True, padx=16, pady=12)
 
         self.row_details = {}
@@ -133,7 +133,7 @@ class PromoAuto:
         self.results_path.write_text(json.dumps(self.post_results, ensure_ascii=False, indent=2), encoding="utf-8")
         for name in self.post_results:
             self.set_row(name, self._result_label(name))
-        failed = any(v.get("status") != "게시 성공" for v in self.post_results.values())
+        failed = any(str(v.get("status", "")).startswith("실패") for v in self.post_results.values())
         self.root.after(0, lambda: self.retry_failed_btn.configure(state="normal" if self.browser_ready and failed else "disabled"))
 
     def choose_image(self):
@@ -476,7 +476,7 @@ class PromoAuto:
                         break
                     if command in ("post_all", "retry_failed"):
                         if command == "post_all":
-                            targets = [n for n, _ in SITES if self.post_results[n].get("status") != "게시 성공"]
+                            targets = [n for n, _ in SITES if self.post_results[n].get("status") == "미등록" or str(self.post_results[n].get("status", "")).startswith("실패")]
                         else:
                             targets = [n for n, _ in SITES if self.post_results[n].get("status", "").startswith("실패")]
                         for name in targets:
