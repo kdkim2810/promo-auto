@@ -117,7 +117,7 @@ def _find_write_page(page, board_url):
         except Exception:
             pass
         try:
-            target.locator(subject_selector).first.wait_for(state="visible", timeout=10000)
+            target.locator(subject_selector).first.wait_for(state="visible", timeout=6000)
         except Exception:
             target.wait_for_timeout(1000)
         if not has_editor(target):
@@ -169,7 +169,7 @@ def _find_write_page(page, board_url):
 
     # Skin-specific controls may have no visible text but expose a useful
     # title, aria-label, class, href or onclick value.
-    controls = page.locator('a,button,input[type="button"],input[type="submit"],[role="button"]')
+    controls = page.locator('a,button,input[type="button"],input[type="submit"],[role="button"],div[onclick],span[onclick],img[alt*="글쓰기"],img[title*="글쓰기"]')
     for index in range(min(controls.count(), 350)):
         item = controls.nth(index)
         if not _visible(item):
@@ -177,8 +177,8 @@ def _find_write_page(page, board_url):
         try:
             label = " ".join(filter(None, [
                 item.inner_text(), item.get_attribute("value"), item.get_attribute("title"),
-                item.get_attribute("aria-label"), item.get_attribute("class"),
-                item.get_attribute("href"), item.get_attribute("onclick")
+                item.get_attribute("aria-label"), item.get_attribute("alt"),
+                item.get_attribute("class"), item.get_attribute("href"), item.get_attribute("onclick")
             ])).strip().casefold()
         except Exception:
             label = ""
