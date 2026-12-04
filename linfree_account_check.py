@@ -35,15 +35,39 @@ def main():
         context = browser.new_context(locale="ko-KR")
         page = context.new_page()
         try:
-            page.goto(BASE + "/bbs/login.php", wait_until="domcontentloaded", timeout=45000)
+            # Start from the public homepage and follow its own login link.
+            # Some edge/CDN rules reject a direct /bbs/login.php navigation
+            # while allowing the same route reached through the site's UI.
+            page.goto(BASE + "/", wait_until="domcontentloaded", timeout=45000)
+            page.wait_for_timeout(500)
             login_id = page.locator('input[name="mb_id"]')
+            if login_id.count() == 0:
+                login_links = page.locator('a[href*="/bbs/login.php"]')
+                clicked = False
+                for index in range(min(login_links.count(), 20)):
+                    link = login_links.nth(index)
+                    if link.is_visible():
+                        link.click(timeout=6000)
+                        clicked = True
+                        break
+                if not clicked:
+                    page.goto(
+                        BASE + "/bbs/login.php?url=https%3A%2F%2Flinfree.net%2F",
+                        wait_until="domcontentloaded", timeout=45000
+                    )
+                try:
+                    page.wait_for_load_state("domcontentloaded", timeout=12000)
+                except Exception:
+                    pass
+                page.wait_for_timeout(500)
+                login_id = page.locator('input[name="mb_id"]')
             if login_id.count() == 0:
                 try:
                     diagnostic_body = re.sub(r"\s+", " ", page.locator("body").inner_text(timeout=3000) or "")
                 except Exception:
                     diagnostic_body = ""
                 raise RuntimeError(
-                    "Login form unavailable in Microsoft Edge runner; "
+                    "Login form unavailable after homepage navigation; "
                     f"url={page.url!r}, title={page.title()!r}, "
                     f"body={diagnostic_body[:500]!r}"
                 )
