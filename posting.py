@@ -599,6 +599,53 @@ def _uploader_dialog_visible(context):
     return False
 
 
+def _uploader_selected_image_count(context):
+    """Return the explicit selected-photo count shown by CHEditor, or None."""
+    for target_page in list(context.pages):
+        try:
+            if target_page.is_closed():
+                continue
+        except Exception:
+            continue
+        for frame in list(target_page.frames):
+            try:
+                body = re.sub(r"\\s+", " ", frame.locator("body").inner_text(timeout=500) or "")
+            except Exception:
+                continue
+            if "내 PC 사진 넣기" not in body and not ("사진 추가" in body and "최대" in body):
+                continue
+            match = re.search(r"(\\d+)\\s*장\\s*/\\s*최대\\s*\\d+\\s*장", body)
+            if match:
+                return int(match.group(1))
+    return None
+
+
+def _select_file_in_open_uploader(page, image):
+    """Use the uploader's own 사진 추가 control when its dialog is open but empty."""
+    for frame in list(page.frames):
+        for selector in ("button", "a", '[role="button"]', "[onclick]"):
+            try:
+                controls = frame.locator(selector)
+                for index in range(min(controls.count(), 120)):
+                    item = controls.nth(index)
+                    if not _visible(item) or not item.is_enabled():
+                        continue
+                    label = re.sub(r"\\s+", "", " ".join(filter(None, (
+                        item.inner_text(timeout=200), item.get_attribute("aria-label"),
+                        item.get_attribute("title"), item.get_attribute("alt")
+                    ))))
+                    if label != "사진추가":
+                        continue
+                    with page.expect_file_chooser(timeout=4000) as chooser_info:
+                        item.click(timeout=4000)
+                    chooser_info.value.set_files(str(image), timeout=15000)
+                    page.wait_for_timeout(500)
+                    return True
+            except Exception:
+                continue
+    return False
+
+
 def _find_image_confirm(context):
     """Find the confirmation action inside the active CHEditor photo dialog only."""
     for target_page in list(context.pages):
@@ -762,8 +809,10 @@ def _attach_image(page, image_path, site, log=None):
     upload_dialog_processed = False
 
     def confirm_uploader_once():
-        """Click the uploader's 확인 exactly once after files have been selected."""
+        """Click 확인 only after CHEditor explicitly reports at least one selected photo."""
         nonlocal upload_dialog_processed
+        if _uploader_selected_image_count(context) is None or _uploader_selected_image_count(context) < 1:
+            return None
         confirm_page = None
         confirm = None
         deadline = time.monotonic() + 8
@@ -893,11 +942,22 @@ def _attach_image(page, image_path, site, log=None):
             # A previous selector may have opened the uploader. Handle it before
             # any further toolbar interaction can trigger page auto-scrolling.
             if _uploader_dialog_visible(context):
-                upload_dialog_processed = True
-                confirmed = confirm_uploader_once()
-                if confirmed is True:
+                # The dialog initially opens empty. Do not press 확인 until a
+                # selected-photo count is visible; choose the file first.
+                if (_uploader_selected_image_count(context) or 0) > 0:
+                    upload_dialog_processed = True
+                    confirmed = confirm_uploader_once()
+                    if confirmed is True:
+                        return True
+                    return report("사진 선택 후 업로더 확인/에디터 반영에 실패함")
+                if upload_inputs(page, popup=False):
                     return True
-                return report("사진 업로더가 열린 상태에서 확인 버튼을 처리하지 못해 중단함")
+                if _select_file_in_open_uploader(page, image):
+                    confirmed = confirm_uploader_once()
+                    if confirmed is True:
+                        return True
+                    return report("사진 파일 선택 후 업로더 확인/에디터 반영에 실패함")
+                return report("사진 업로더는 열렸지만 사진 추가 파일 선택 컨트롤을 찾지 못함")
             try:
                 loc = frame.locator(selector)
                 for index in range(min(loc.count(), 12)):
@@ -954,11 +1014,20 @@ def _attach_image(page, image_path, site, log=None):
                         # probing toolbar selectors: each failed click can auto-scroll
                         # the editor and leave the visible confirmation dialog untouched.
                         if _uploader_dialog_visible(context):
-                            upload_dialog_processed = True
-                            confirmed = confirm_uploader_once()
-                            if confirmed is True:
+                            if (_uploader_selected_image_count(context) or 0) > 0:
+                                upload_dialog_processed = True
+                                confirmed = confirm_uploader_once()
+                                if confirmed is True:
+                                    return True
+                                return report("사진 선택 후 업로더 확인/에디터 반영에 실패함")
+                            if upload_inputs(page, popup=False):
                                 return True
-                            return report("사진 업로더가 열린 상태에서 확인 버튼을 처리하지 못해 중단함")
+                            if _select_file_in_open_uploader(page, image):
+                                confirmed = confirm_uploader_once()
+                                if confirmed is True:
+                                    return True
+                                return report("사진 파일 선택 후 업로더 확인/에디터 반영에 실패함")
+                            return report("사진 업로더는 열렸지만 사진 추가 파일 선택 컨트롤을 찾지 못함")
                         if upload_inputs(page, popup=False):
                             return True
                         if upload_dialog_processed:
