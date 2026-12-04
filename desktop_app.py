@@ -15,7 +15,7 @@ from datetime import datetime
 from playwright.sync_api import sync_playwright
 import keyring
 from updater import APP_VERSION, check_for_updates
-from posting import BOARD_URLS, PROMO_TITLE, PROMO_BODY, publish_one
+from posting import BOARD_URLS, PROMO_TITLE, PROMO_BODY, publish_one, PostSubmissionUncertain
 
 SITES = [
     ("프리베네", "https://freebene.com/"),
@@ -90,6 +90,7 @@ class PromoAuto:
         ).pack(pady=(2, 12))
 
         self.commands = queue.Queue()
+        self.log_lock = threading.Lock()
         self.worker_running = False
         self.browser_ready = False
         self.closing = False
@@ -101,14 +102,22 @@ class PromoAuto:
             for name in self.post_results:
                 if name in saved and isinstance(saved[name], dict):
                     self.post_results[name] = saved[name]
+                    old_status = str(self.post_results[name].get("status", ""))
+                    if old_status in ("로그인 확인 중", "등록 진행 중"):
+                        self.post_results[name]["status"] = "확인 필요 (이전 실행 중단)"
                     self.set_row(name, self._result_label(name))
         except Exception:
             pass
         self.image_path = r"C:\Users\kdkim\Desktop\game\gs.jpg"
 
     def write_log(self, text):
-        with LOG.open("a", encoding="utf-8") as f:
-            f.write(f"[{datetime.now().isoformat(timespec='seconds')}] {text}\n")
+        try:
+            APP_DIR.mkdir(parents=True, exist_ok=True)
+            with self.log_lock:
+                with LOG.open("a", encoding="utf-8") as f:
+                    f.write(f"[{datetime.now().isoformat(timespec='seconds')}] {text}\n")
+        except Exception:
+            pass
 
     def set_status(self, value):
         self.root.after(0, lambda v=value: self.status.set(v))
@@ -130,7 +139,15 @@ class PromoAuto:
         return f"{status} | {url}" if url else status
 
     def _save_results(self):
-        self.results_path.write_text(json.dumps(self.post_results, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            temporary = self.results_path.with_suffix(".tmp")
+            temporary.write_text(
+                json.dumps(self.post_results, ensure_ascii=False, indent=2),
+                encoding="utf-8"
+            )
+            os.replace(temporary, self.results_path)
+        except Exception as exc:
+            self.write_log(f"RESULT_SAVE_ERROR | {str(exc)[:200]}")
         for name in self.post_results:
             self.set_row(name, self._result_label(name))
         failed = any(str(v.get("status", "")).startswith("실패") for v in self.post_results.values())
@@ -159,10 +176,15 @@ class PromoAuto:
         if not names:
             messagebox.showinfo("사이트 선택", "Ctrl 또는 Shift를 이용해 게시할 사이트를 선택하세요.")
             return
-        existing = [n for n in names if self.post_results[n].get("status") == "게시 성공"]
+        existing = [
+            n for n in names
+            if self.post_results[n].get("status") == "게시 성공"
+            or str(self.post_results[n].get("status", "")).startswith("확인 필요")
+        ]
         if existing and not messagebox.askyesno(
             "중복 게시 확인",
-            "이미 게시 성공한 사이트가 포함되어 있습니다.\n선택 사이트에 동일한 글을 다시 등록할까요?\n\n" + ", ".join(existing)
+            "이미 게시되었거나 직전 실행의 등록 여부가 불명확한 사이트가 포함되어 있습니다.\n"
+            "중복 게시 위험을 감수하고 선택 사이트에 다시 등록할까요?\n\n" + ", ".join(existing)
         ):
             return
         self.commands.put(("post_selected", names))
