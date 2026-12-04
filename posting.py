@@ -697,27 +697,29 @@ def _attach_image(page, image_path, site, log=None):
                         # doing so reopens the file chooser and repeats the upload.
                         upload_dialog_processed = True
                         confirm = None
-                        try:
-                            buttons = frame.locator("button")
-                            for button_index in range(buttons.count()):
-                                candidate = buttons.nth(button_index)
-                                if not _visible(candidate) or not candidate.is_enabled():
-                                    continue
-                                label = re.sub(r"\\s+", " ", (candidate.inner_text(timeout=500) or "")).strip()
-                                if label == "확인":
-                                    confirm = candidate
-                                    break
-                        except Exception:
-                            confirm = None
-                        if confirm is None:
+                        # The file input and confirmation control may live in
+                        # different frames of the same editor dialog.
+                        for confirm_frame in target_page.frames:
                             try:
-                                candidate = frame.locator(
-                                    'input[type="button"][value="확인"], input[type="submit"][value="확인"]'
-                                ).first
-                                if _visible(candidate) and candidate.is_enabled():
-                                    confirm = candidate
+                                buttons = confirm_frame.locator("button")
+                                for button_index in range(buttons.count()):
+                                    candidate = buttons.nth(button_index)
+                                    if not _visible(candidate) or not candidate.is_enabled():
+                                        continue
+                                    label = re.sub(r"\\s+", " ", (candidate.inner_text(timeout=500) or "")).strip()
+                                    if label == "확인":
+                                        confirm = candidate
+                                        break
+                                if confirm is None:
+                                    candidate = confirm_frame.locator(
+                                        'input[type="button"][value="확인"], input[type="submit"][value="확인"]'
+                                    ).first
+                                    if _visible(candidate) and candidate.is_enabled():
+                                        confirm = candidate
+                                if confirm is not None:
+                                    break
                             except Exception:
-                                confirm = None
+                                continue
                         if confirm is None:
                             if log:
                                 log(f"{site}: 사진 선택 완료 · 업로더의 정확한 '확인' 버튼을 찾지 못함")
