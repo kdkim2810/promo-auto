@@ -397,27 +397,27 @@ def _verify_post(page, title, board_url, timeout_seconds=18):
     of success, but a title-matched link carrying wr_id is.
     """
     deadline = time.monotonic() + timeout_seconds
-    normalized_title = re.sub(r"\\s+", " ", title).strip()
+    normalized_title = re.sub(r"\s+", " ", title).strip()
     while time.monotonic() < deadline:
         if page.is_closed():
             return None
         current = page.url
         try:
-            body = re.sub(r"\\s+", " ", page.locator("body").inner_text(timeout=1500) or "")
+            body = re.sub(r"\s+", " ", page.locator("body").inner_text(timeout=1500) or "")
         except Exception:
             body = ""
         query = parse_qs(urlparse(current).query)
         if query.get("wr_id") and normalized_title and normalized_title in body:
             return current
         # A post detail page can use path-based IDs instead of wr_id.
-        if re.search(r"/\\d+/?$", urlparse(current).path) and normalized_title and normalized_title in body:
+        if re.search(r"/\d+/?$", urlparse(current).path) and normalized_title and normalized_title in body:
             return current
         try:
             links = page.locator('a[href*="wr_id="], a[href*="/"]')
             for i in range(min(links.count(), 600)):
                 a = links.nth(i)
                 try:
-                    link_text = re.sub(r"\\s+", " ", (a.inner_text(timeout=250) or "")).strip()
+                    link_text = re.sub(r"\s+", " ", (a.inner_text(timeout=250) or "")).strip()
                     href = a.get_attribute("href") or ""
                     if not link_text or not href:
                         continue
@@ -431,7 +431,7 @@ def _verify_post(page, title, board_url, timeout_seconds=18):
                     same_board = not params.get("bo_table") or (
                         params.get("bo_table", [""])[0] == parse_qs(urlparse(board_url).query).get("bo_table", [""])[0]
                     )
-                    if same_board and (params.get("wr_id") or re.search(r"/\\d+/?$", parsed.path)):
+                    if same_board and (params.get("wr_id") or re.search(r"/\d+/?$", parsed.path)):
                         return absolute
                 except Exception:
                     continue
@@ -465,12 +465,18 @@ def _select_uami_category(page):
     return False
 
 
-def _attach_image(page, image_path, site):
+def _attach_image(page, image_path, site, log=None):
+    def report(reason):
+        message = f"{site}: 이미지 업로드 안함 | {reason}"
+        if log:
+            log(message)
+        return False
+
     image = Path(image_path) if image_path else None
     if not image or not image.is_file():
-        raise RuntimeError(f"{site}: 홍보 이미지 파일을 찾지 못했습니다: {image_path}")
+        return report(f"홍보 이미지 파일을 찾지 못함 ({image_path or '선택 안 됨'})")
     if image.suffix.lower() not in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"):
-        raise RuntimeError(f"{site}: 지원하지 않는 이미지 형식입니다: {image.suffix}")
+        return report(f"지원하지 않는 이미지 형식 ({image.suffix})")
     expected = image.name.casefold()
     context = page.context
     original_pages = list(context.pages)
@@ -690,11 +696,9 @@ def _attach_image(page, image_path, site):
         return True
     if editor_preview():
         return True
-    raise RuntimeError(
-        f"{site}: 게시글 편집기의 사진/첨부파일 버튼을 눌렀지만 파일이 게시글 폼 또는 편집기 미리보기에 들어간 것을 확인하지 못했습니다. 이미지 없이 게시하지 않습니다."
-    )
+    return report("사진/첨부 컨트롤을 찾지 못했거나 파일 첨부 확인 실패")
 
-def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None):
+def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None, settle_buffer_seconds=5):
     if not username or not username.strip():
         raise RuntimeError("린프리: 출석 확인에 필요한 계정 아이디가 저장되어 있지 않습니다. 계정 설정에서 아이디를 확인하세요.")
     username = username.strip()
@@ -768,20 +772,33 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None)
             raise RuntimeError("린프리: 출석 버튼을 눌렀지만 오늘 날짜의 본인 계정 및 100P 지급 내역을 확인하지 못했습니다. 중복 출석/포인트 오류 방지를 위해 게시를 중단합니다.")
         log("린프리: 오늘 출석 및 본인 계정 100P 지급 확인")
 
-    log(f"린프리: 출석 확인 완료. 포인트 반영 대기 {wait_seconds}초 시작")
+    log(f"린프리: 출석 확인 완료. 최소 대기 {wait_seconds}초 시작")
     deadline = time.monotonic() + wait_seconds
     while time.monotonic() < deadline:
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("린프리: 출석 후 대기 중 사용자 요청으로 작업이 취소되었습니다.")
         if page.is_closed():
             raise RuntimeError("린프리: 출석 후 포인트 반영 대기 중 브라우저가 종료되었습니다.")
-        page.wait_for_timeout(min(5, max(1, int((deadline - time.monotonic()) * 1000 / 1000))) * 1000)
-    log(f"린프리: 출석 후 {wait_seconds}초 포인트 반영 대기 완료. 게시글 작성 진행")
+        remaining = deadline - time.monotonic()
+        page.wait_for_timeout(max(100, min(5000, int(remaining * 1000))))
+
+    # 60 seconds is only the minimum. Add a short settlement buffer, then wait
+    # for the attendance page's network activity to settle before opening the editor.
+    if settle_buffer_seconds > 0:
+        log(f"린프리: 최소 대기 완료. 추가 안정화 {settle_buffer_seconds}초 진행")
+        page.wait_for_timeout(settle_buffer_seconds * 1000)
+    try:
+        page.wait_for_load_state("networkidle", timeout=10000)
+    except Exception:
+        pass
+    if page.is_closed():
+        raise RuntimeError("린프리: 게시판 준비 확인 중 브라우저가 종료되었습니다.")
+    log(f"린프리: 출석 후 최소 {wait_seconds}초 + 안정화 대기 완료. 게시글 작성 화면 준비 확인 진행")
 
 def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None):
     original_page = page
     if site == "린프리":
-        _linfree_attendance(page, account_username, log, wait_seconds=60, cancel_event=cancel_event)
+        _linfree_attendance(page, account_username, log, wait_seconds=60, settle_buffer_seconds=5, cancel_event=cancel_event)
     if site == "오락실":
         # Hide known ad overlays, but preserve same-origin popup windows because
         # the editor's photo/file button may open its uploader in a popup.
@@ -843,8 +860,11 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
     if not _fill_body(page, body):
         raise RuntimeError("본문 입력란을 찾지 못했습니다. 에디터 구조 확인이 필요합니다.")
 
-    image_attached = _attach_image(page, image_path, site)
-    log(f"{site}: 홍보 이미지 첨부 확인 완료")
+    image_attached = _attach_image(page, image_path, site, log=log)
+    if image_attached:
+        log(f"{site}: 홍보 이미지 첨부 확인 완료")
+    else:
+        log(f"{site}: 이미지 업로드 안함 - 이미지 없이 게시 진행")
 
     # Linfree's anti-bot/widget state settles more slowly than the other boards.
     # Never treat a fixed short delay as proof; allow the page to settle, then
@@ -931,4 +951,4 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
             page.close()
         except Exception:
             pass
-    return result_url
+    return {"url": result_url, "image_attached": image_attached}

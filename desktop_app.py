@@ -191,7 +191,7 @@ class PromoAuto:
             return
         result = self.post_results.get(row, {})
         url = (result.get("url") or "").strip()
-        if result.get("status") != "게시 성공" or not url.startswith(("https://", "http://")):
+        if not str(result.get("status", "")).startswith("게시 성공") or not url.startswith(("https://", "http://")):
             self.set_status(f"{row}: 게시 성공 URL이 없어 복사하지 않았습니다.")
             return
         self.root.clipboard_clear()
@@ -220,11 +220,11 @@ class PromoAuto:
         if not self.browser_ready:
             messagebox.showinfo("브라우저 필요", "먼저 브라우저를 열어 로그인 상태를 확인하세요.")
             return
-        if not self.image_path or not Path(self.image_path).is_file():
-            messagebox.showerror("홍보 이미지 없음", f"홍보 이미지 파일을 찾을 수 없습니다.\n현재 설정: {self.image_path or '없음'}\n\n먼저 [홍보 이미지 선택]에서 파일을 지정하세요.")
-            return
         self.commands.put("post_all")
-        self.set_status("5개 사이트 게시 준비 중...")
+        if not self.image_path or not Path(self.image_path).is_file():
+            self.set_status("홍보 이미지 없음: 이미지 업로드 없이 게시를 진행하고 결과에 표시합니다.")
+        else:
+            self.set_status("5개 사이트 게시 준비 중...")
 
     def retry_failed(self):
         if self.browser_ready:
@@ -241,7 +241,7 @@ class PromoAuto:
             return
         existing = [
             n for n in names
-            if self.post_results[n].get("status") == "게시 성공"
+            if str(self.post_results[n].get("status", "")).startswith("게시 성공")
             or str(self.post_results[n].get("status", "")).startswith("확인 필요")
         ]
         if existing and not messagebox.askyesno(
@@ -1035,13 +1035,16 @@ class PromoAuto:
                                     self.uami_greeting_checkpoint(page)
                                 self.post_results[name] = {"status": "등록 진행 중", "url": ""}
                                 self._save_results()
-                                result_url = publish_one(
+                                publish_result = publish_one(
                                     page, name, BOARD_URLS[name], PROMO_TITLE, PROMO_BODY,
                                     self.image_path, self.captcha_checkpoint, self.write_log,
                                     account_username=keyring.get_password("PromoAuto", f"{name}:username"),
                                     cancel_event=self.stop_event
                                 )
-                                self.post_results[name] = {"status": "게시 성공", "url": result_url}
+                                result_url = publish_result["url"]
+                                image_attached = bool(publish_result.get("image_attached"))
+                                result_status = "게시 성공" if image_attached else "게시 성공 (이미지 업로드 안함)"
+                                self.post_results[name] = {"status": result_status, "url": result_url}
                             except Exception as exc:
                                 diagnostic = self.capture_page_diagnostic(page, name, exc)
                                 if isinstance(exc, PostSubmissionUncertain) or "등록 여부를 확인하지 못했습니다" in str(exc):

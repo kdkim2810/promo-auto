@@ -132,9 +132,16 @@ class FakePage:
 
 
 class LinfreeAttendanceTests(unittest.TestCase):
-    def test_posting_uses_exactly_sixty_seconds_after_attendance(self):
+    def test_linfree_has_sixty_second_minimum_plus_settlement_buffer(self):
         import inspect
-        self.assertEqual(inspect.signature(posting._linfree_attendance).parameters["wait_seconds"].default, 60)
+        signature = inspect.signature(posting._linfree_attendance)
+        self.assertEqual(signature.parameters["wait_seconds"].default, 60)
+        self.assertEqual(signature.parameters["settle_buffer_seconds"].default, 5)
+
+    def test_missing_image_is_reported_without_blocking_post(self):
+        logs = []
+        self.assertFalse(posting._attach_image(None, "", "테스트 사이트", log=logs.append))
+        self.assertTrue(any("이미지 업로드 안함" in item for item in logs))
 
     def test_requires_saved_username_before_navigation(self):
         page = FakePage()
@@ -158,7 +165,7 @@ class LinfreeAttendanceTests(unittest.TestCase):
         self.assertIn("stx=testuser", page.visited[0])
         self.assertGreaterEqual(sum(page.waits), 75_000)
         self.assertTrue(any("본인 계정 100P 지급 확인" in item for item in logs))
-        self.assertTrue(any("75초 포인트 반영 대기 완료" in item for item in logs))
+        self.assertTrue(any("최소 75초 + 안정화 대기 완료" in item for item in logs))
 
     def test_existing_attendance_still_waits_before_posting(self):
         page = FakePage(attended=True)
