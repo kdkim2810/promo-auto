@@ -55,9 +55,18 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-desktop.txt
       - name: Compile-check application modules
-        run: python -m py_compile desktop_app.py updater.py
+        run: python -m py_compile desktop_app.py updater.py posting.py
       - name: Build standalone executable
         run: pyinstaller --noconfirm --clean --onefile --windowed --collect-all keyring --hidden-import keyring.backends.Windows --hidden-import win32ctypes.pywin32 --name promo-auto desktop_app.py
+      - name: Smoke-test packaged desktop application
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath "dist/promo-auto.exe" -PassThru
+          Start-Sleep -Seconds 5
+          $process.Refresh()
+          if ($process.HasExited) { throw "Packaged application exited during startup smoke test." }
+          Stop-Process -Id $process.Id -Force
+
       - name: Generate update manifest
         shell: pwsh
         run: |
