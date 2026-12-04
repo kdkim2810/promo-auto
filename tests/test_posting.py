@@ -279,6 +279,12 @@ class LinfreePointParsingTests(unittest.TestCase):
             1200
         )
 
+    def test_reads_visible_login_card_point_label(self):
+        self.assertEqual(posting._linfree_current_points(self.Page("출석부 포인트 0 정보수정")), 0)
+
+    def test_reads_visible_login_card_formatted_points(self):
+        self.assertEqual(posting._linfree_current_points(self.Page("포인트 1,200")), 1200)
+
     def test_unknown_balance_is_not_guessed(self):
         self.assertIsNone(posting._linfree_current_points(self.Page("로그인 마이페이지")))
 
