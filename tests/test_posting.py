@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime
 
 import posting
 
@@ -29,6 +30,20 @@ class FakeLinks:
         return FakeLink()
 
 
+class FakeDateField:
+    first = None
+
+    def __init__(self, page):
+        self.page = page
+        self.first = self
+
+    def count(self):
+        return 1
+
+    def get_attribute(self, name):
+        return self.page.board_date if name == "value" else None
+
+
 class FakeResponse:
     status = 200
 
@@ -44,9 +59,10 @@ class FakeResponseContext:
 
 
 class FakeButton:
-    def __init__(self, page):
+    def __init__(self, page, mark_attended=True):
         self.page = page
         self.first = self
+        self.mark_attended = mark_attended
 
     def count(self):
         return 1
@@ -58,15 +74,32 @@ class FakeButton:
         return True
 
     def click(self, timeout=None):
-        self.page.attended = True
+        self.page.clicked += 1
+        if self.mark_attended:
+            self.page.attended = True
+
+
+class FakeForm:
+    def __init__(self, page):
+        self.page = page
+
+    def count(self):
+        return 1
+
+    def locator(self, selector):
+        if selector == "#btn_submit":
+            return self.page.button
+        raise AssertionError(f"Unexpected form selector: {selector}")
 
 
 class FakePage:
-    def __init__(self, attended=False):
+    def __init__(self, attended=False, board_date=None, mark_attended=True):
         self.attended = attended
+        self.board_date = board_date or datetime.now().strftime("%Y-%m-%d")
         self.waits = []
         self.visited = []
-        self.button = FakeButton(self)
+        self.clicked = 0
+        self.button = FakeButton(self, mark_attended=mark_attended)
 
     def goto(self, url, **kwargs):
         self.visited.append(url)
@@ -81,8 +114,12 @@ class FakePage:
         return False
 
     def locator(self, selector):
-        if selector == 'a[href*="/bbs/profile.php?mb_id="]':
+        if selector == "#selectdate":
+            return FakeDateField(self)
+        if selector == 'a[href*="profile.php?mb_id="]':
             return FakeLinks(self)
+        if selector == 'form#fwrite[action*="write_update.php"]':
+            return FakeForm(self)
         if selector == "#btn_submit":
             return self.button
         raise AssertionError(f"Unexpected selector: {selector}")
@@ -98,22 +135,35 @@ class LinfreeAttendanceTests(unittest.TestCase):
             posting._linfree_attendance(page, "", lambda message: None)
         self.assertEqual(page.visited, [])
 
+    def test_rejects_attendance_page_for_another_date(self):
+        page = FakePage(board_date="2026-12-03")
+        with self.assertRaisesRegex(RuntimeError, "날짜가 오늘"):
+            posting._linfree_attendance(page, "testuser", lambda message: None, wait_seconds=0)
+        self.assertEqual(page.clicked, 0)
+
     def test_clicks_attendance_and_waits_full_settlement_window(self):
         page = FakePage(attended=False)
         logs = []
         posting._linfree_attendance(page, "testuser", logs.append, wait_seconds=75)
-        self.assertTrue(page.attended)
+        self.assertEqual(page.clicked, 1)
         self.assertEqual(page.visited[0], posting.LINFREE_ATTENDANCE_URL)
         self.assertGreaterEqual(sum(page.waits), 75_000)
-        self.assertTrue(any("포인트 반영 대기 75초" in item for item in logs))
+        self.assertTrue(any("본인 계정 100P 지급 확인" in item for item in logs))
+        self.assertTrue(any("75초 포인트 반영 대기 완료" in item for item in logs))
 
     def test_existing_attendance_still_waits_before_posting(self):
         page = FakePage(attended=True)
         logs = []
         posting._linfree_attendance(page, "testuser", logs.append, wait_seconds=75)
-        self.assertEqual(page.button.page.attended, True)
+        self.assertEqual(page.clicked, 0)
         self.assertGreaterEqual(sum(page.waits), 75_000)
-        self.assertTrue(any("오늘 출석 및 100P 지급 내역 확인됨" in item for item in logs))
+        self.assertTrue(any("오늘 날짜의 계정별 출석" in item for item in logs))
+
+    def test_does_not_post_if_attendance_credit_cannot_be_verified(self):
+        page = FakePage(attended=False, mark_attended=False)
+        with self.assertRaisesRegex(RuntimeError, "100P 지급 내역을 확인하지 못했습니다"):
+            posting._linfree_attendance(page, "testuser", lambda message: None, wait_seconds=0)
+        self.assertEqual(page.clicked, 1)
 
 
 if __name__ == "__main__":
