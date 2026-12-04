@@ -362,120 +362,191 @@ def _select_uami_category(page):
 
 
 def _attach_image(page, image_path, site):
-    if not image_path or not Path(image_path).is_file():
+    image = Path(image_path) if image_path else None
+    if not image or not image.is_file():
         raise RuntimeError(f"{site}: 홍보 이미지 파일을 찾지 못했습니다: {image_path}")
-    expected = Path(image_path).name.lower()
+    if image.suffix.lower() not in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"):
+        raise RuntimeError(f"{site}: 지원하지 않는 이미지 형식입니다: {image.suffix}")
+    expected = image.name.casefold()
     context = page.context
     original_pages = list(context.pages)
 
-    def all_pages():
+    def live_pages():
         return [p for p in context.pages if not p.is_closed()]
 
-    def file_is_selected(target_page):
+    def selected(target_page):
         for frame in target_page.frames:
             try:
                 inputs = frame.locator('input[type="file"]')
-                for j in range(inputs.count()):
-                    names = inputs.nth(j).evaluate("(el) => Array.from(el.files || []).map(f => f.name.toLowerCase())")
+                for index in range(inputs.count()):
+                    names = inputs.nth(index).evaluate(
+                        "(el) => Array.from(el.files || []).map(f => f.name.toLowerCase())"
+                    )
                     if expected in names:
                         return True
             except Exception:
                 continue
         return False
 
-    def attach_to_inputs(target_page):
+    def editor_preview():
+        selectors = (
+            '#wr_content img', '.se2_inputarea img', '.cke_editable img',
+            '.note-editable img', '[contenteditable="true"] img',
+            '.file_list', '.attached_file', '.upload_file', '.se2_image'
+        )
+        for frame in page.frames:
+            for selector in selectors:
+                try:
+                    loc = frame.locator(selector)
+                    for index in range(min(loc.count(), 20)):
+                        item = loc.nth(index)
+                        if item.is_visible():
+                            if selector.endswith("img"):
+                                src = (item.get_attribute("src") or "").strip()
+                                if src and not src.startswith("data:image/gif"):
+                                    return True
+                            else:
+                                return True
+                except Exception:
+                    continue
+        try:
+            text = (page.locator("body").inner_text(timeout=1200) or "").casefold()
+            if expected in text:
+                return True
+        except Exception:
+            pass
+        return False
+
+    def upload_inputs(target_page, *, popup=False):
         for frame in target_page.frames:
             try:
                 inputs = frame.locator('input[type="file"]')
-                for j in range(inputs.count()):
-                    item = inputs.nth(j)
+                for index in range(inputs.count()):
+                    item = inputs.nth(index)
                     try:
-                        accept = (item.get_attribute("accept") or "").lower()
-                        if accept and not any(x in accept for x in ("image", "*/*")):
+                        accept = (item.get_attribute("accept") or "").casefold()
+                        allowed = not accept or any(token in accept for token in (
+                            "image", "*/*", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"
+                        ))
+                        if not allowed:
                             continue
-                        item.set_input_files(image_path, timeout=15000)
-                        target_page.wait_for_timeout(1200)
-                        if file_is_selected(target_page):
-                            return True
+                        item.set_input_files(str(image), timeout=15000)
+                        target_page.wait_for_timeout(900)
+                        if not selected(target_page):
+                            continue
+                        if not popup:
+                            # On the post form, a selected file is submitted with
+                            # the post. In a separate uploader, selection alone
+                            # is not proof that the image reached the editor.
+                            try:
+                                in_post_form = item.evaluate("""el => {
+                                    const form = el.form;
+                                    const title = document.querySelector(
+                                      'input[name="wr_subject"], input#wr_subject, input[name="subject"], input[name="title"]'
+                                    );
+                                    return !!form && !!title && form.contains(title);
+                                }""")
+                            except Exception:
+                                in_post_form = False
+                            if in_post_form:
+                                return True
+                        if popup:
+                            for selector in (
+                                'button:has-text("업로드")', 'input[type="submit"][value*="업로드"]',
+                                'button:has-text("삽입")', 'button:has-text("사진 추가")',
+                                'input[type="button"][value*="확인"]', 'button:has-text("확인")'
+                            ):
+                                action = target_page.locator(selector).first
+                                if _visible(action) and action.is_enabled():
+                                    try:
+                                        action.click(timeout=4000)
+                                        target_page.wait_for_timeout(1800)
+                                    except Exception:
+                                        pass
+                                    break
+                            if editor_preview():
+                                return True
+                            try:
+                                text = (target_page.locator("body").inner_text(timeout=1000) or "").casefold()
+                                if any(x in text for x in ("업로드 완료", "첨부 완료", "삽입 완료")):
+                                    return True
+                            except Exception:
+                                pass
                     except Exception:
                         continue
             except Exception:
                 continue
         return False
 
-    # First activate the editor's own photo/attachment control. Several boards
-    # create the real file input only after this button is pressed.
-    keywords = ("사진", "이미지", "파일첨부", "첨부파일", "파일 선택",
-                "사진 추가", "이미지 추가", "사진첨부", "이미지첨부", "찾아보기")
+    # Click the editor's own photo/file toolbar control first. Do not navigate
+    # to a photo board or any unrelated site page as a fallback.
     selectors = [
         'button[title="사진"]', 'a[title="사진"]', '[role="button"][title="사진"]',
         'button[aria-label="사진"]', 'a[aria-label="사진"]',
         'button:has-text("사진")', 'a:has-text("사진")',
+        '[role="button"]:has-text("사진")',
         'button:has-text("첨부파일")', 'a:has-text("첨부파일")',
+        '[role="button"]:has-text("첨부파일")',
         'button:has-text("파일첨부")', 'a:has-text("파일첨부")',
         'button:has-text("이미지")', 'a:has-text("이미지")',
-        'button:has-text("파일 선택")', 'a:has-text("파일 선택")',
-        'label:has-text("사진")', 'label:has-text("첨부파일")',
+        'input[type="button"][value*="사진"]', 'input[type="button"][value*="첨부"]',
+        'label:has-text("사진")', 'label:has-text("첨부파일")'
     ]
-    for frame in page.frames:
+    seen = set()
+    for frame in list(page.frames):
         for selector in selectors:
             try:
                 loc = frame.locator(selector)
-                for i in range(min(loc.count(), 12)):
-                    item = loc.nth(i)
+                for index in range(min(loc.count(), 12)):
+                    item = loc.nth(index)
                     if not _visible(item):
                         continue
-                    label = " ".join(filter(None, [
+                    label = " ".join(filter(None, (
                         item.inner_text(), item.get_attribute("title"),
                         item.get_attribute("aria-label"), item.get_attribute("value")
-                    ])).strip()
-                    if label and not any(word in label for word in keywords):
+                    ))).strip().casefold()
+                    if label and not any(word in label for word in (
+                        "사진", "이미지", "첨부파일", "파일첨부", "첨부"
+                    )):
                         continue
                     try:
-                        with page.expect_file_chooser(timeout=3500) as chooser_info:
-                            item.click(timeout=4000)
-                        chooser_info.value.set_files(image_path, timeout=15000)
-                        page.wait_for_timeout(1800)
-                        if any(file_is_selected(p) for p in all_pages()):
+                        key = (frame.url, selector, index)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        with page.expect_file_chooser(timeout=2500) as chooser_info:
+                            item.click(timeout=3500)
+                        chooser_info.value.set_files(str(image), timeout=15000)
+                        page.wait_for_timeout(1000)
+                        if selected(page) or editor_preview():
                             return True
                     except Exception:
-                        # The button may open a same-origin uploader window or
-                        # dynamically add a file input instead of a native chooser.
-                        page.wait_for_timeout(1200)
-                        new_pages = [p for p in all_pages() if p not in original_pages]
+                        # A toolbar may open a same-origin upload popup or an
+                        # in-page dialog with a file input instead of a native chooser.
+                        page.wait_for_timeout(700)
+                        new_pages = [p for p in live_pages() if p not in original_pages]
                         for uploader in new_pages:
                             try:
                                 uploader.wait_for_load_state("domcontentloaded", timeout=2500)
                             except Exception:
                                 pass
-                            if attach_to_inputs(uploader):
-                                for submit_selector in (
-                                    'button:has-text("업로드")', 'button:has-text("삽입")',
-                                    'button:has-text("등록")', 'input[type="submit"]',
-                                    'button[type="submit"]'
-                                ):
-                                    submit = uploader.locator(submit_selector).first
-                                    if _visible(submit):
-                                        try:
-                                            submit.click(timeout=3000)
-                                            uploader.wait_for_timeout(1500)
-                                        except Exception:
-                                            pass
-                                        break
-                                if file_is_selected(uploader) or uploader.is_closed():
-                                    return True
-                        if any(file_is_selected(p) for p in all_pages()):
+                            if upload_inputs(uploader, popup=True):
+                                return True
+                        if upload_inputs(page, popup=False):
+                            return True
+                        if editor_preview():
                             return True
             except Exception:
                 continue
 
-    # Fallback for skins that render a hidden file input without an obvious
-    # toolbar button. Set it only after trying the visible editor control.
-    for target_page in all_pages():
-        if attach_to_inputs(target_page):
-            return True
-
-    raise RuntimeError(f"{site}: 사진/첨부파일 버튼을 눌러 파일을 선택했지만 업로드 선택 상태를 확인하지 못했습니다. 이미지 없이 게시하지 않습니다.")
+    # Last resort: use a file input only if it belongs to the actual post form.
+    if upload_inputs(page, popup=False):
+        return True
+    if editor_preview():
+        return True
+    raise RuntimeError(
+        f"{site}: 게시글 편집기의 사진/첨부파일 버튼을 눌렀지만 파일이 게시글 폼 또는 편집기 미리보기에 들어간 것을 확인하지 못했습니다. 이미지 없이 게시하지 않습니다."
+    )
 
 def _linfree_attendance(page, username, log, wait_seconds=75):
     if not username or not username.strip():
