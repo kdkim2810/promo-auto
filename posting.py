@@ -1,5 +1,6 @@
 import re
 import time
+from datetime import datetime
 from urllib.parse import urljoin, urlparse, parse_qs
 from pathlib import Path
 
@@ -145,55 +146,72 @@ def _fill_body(page, body):
     selectors = [
         'textarea[name="wr_content"]', 'textarea#wr_content',
         'textarea[name="content"]', 'textarea[name="message"]',
-        '[contenteditable="true"]'
+        '[contenteditable="true"]', '.se2_inputarea', '.cke_editable',
+        '.note-editable', '[role="textbox"]'
     ]
     if _fill_first(page, selectors, body):
         return True
-    # Common SmartEditor/CKEditor/TinyMCE iframe editors.
-    for frame in page.frames:
-        for selector in ['body[contenteditable="true"]', 'body#tinymce', 'body']:
-            try:
-                loc = frame.locator(selector).first
-                if loc.count() and loc.is_visible() and loc.is_editable():
-                    loc.fill(body, timeout=3000)
-                    return True
-            except Exception:
-                pass
-    return False
 
+    # Only target known rich-text editor surfaces in frames. Never fill an
+    # arbitrary iframe body: ad/login frames can otherwise receive the post.
+    frame_selectors = [
+        'body[contenteditable="true"]', 'body#tinymce',
+        '[contenteditable="true"]', '.se2_inputarea', '.cke_editable',
+        '.note-editable', '[role="textbox"]'
+    ]
+    for frame in page.frames:
+        for selector in frame_selectors:
+            try:
+                loc = frame.locator(selector)
+                for i in range(min(loc.count(), 5)):
+                    item = loc.nth(i)
+                    if item.is_visible() and item.is_editable():
+                        item.fill(body, timeout=4000)
+                        return True
+            except Exception:
+                continue
+    return False
 
 def _captcha_visible(page):
     try:
-        text = (page.locator("body").inner_text(timeout=2500) or "").lower()
+        text = (page.locator("body").inner_text(timeout=2000) or "").lower()
     except Exception:
         text = ""
     if any(x in text for x in CAPTCHA_MARKERS):
         return True
+    selectors = (
+        'iframe[src*="captcha"], iframe[src*="recaptcha"], iframe[src*="hcaptcha"], '
+        'iframe[src*="turnstile"], .g-recaptcha, .h-captcha, .cf-turnstile, '
+        '.captcha, #captcha, input[name*="captcha"]'
+    )
+    for frame in page.frames:
+        try:
+            loc = frame.locator(selectors)
+            for i in range(min(loc.count(), 8)):
+                if loc.nth(i).is_visible():
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+def _challenge_text_visible(page):
+    markers = (
+        "verify you are human", "checking your browser", "complete the security check",
+        "사람인지 확인", "자동등록방지", "보안문자", "봇이 아닙니다",
+        "인증을 완료", "인증번호를 입력", "보안코드"
+    )
     try:
-        return page.locator(
-            'iframe[src*="captcha"], iframe[src*="recaptcha"], iframe[src*="hcaptcha"], '
-            'iframe[src*="turnstile"], .captcha, #captcha, input[name*="captcha"]'
-        ).count() > 0
+        text = (page.locator("body").inner_text(timeout=2000) or "").lower()
+        return any(marker in text for marker in markers)
     except Exception:
         return False
 
 
-def _challenge_text_visible(page):
-    try:
-        text = (page.locator("body").inner_text(timeout=2500) or "").lower()
-    except Exception:
-        text = ""
-    markers = (
-        "verify you are human", "checking your browser", "complete the security check",
-        "사람인지 확인", "자동등록방지", "보안문자", "봇이 아닙니다", "인증을 완료"
-    )
-    return any(marker in text for marker in markers)
-
-
 def _captcha_satisfied(page):
-    # Providers often leave their iframe in the DOM after passing. Prefer the
-    # response token over iframe presence so an automatic pass is not mistaken
-    # for a still-blocking challenge.
+    # A challenge iframe may remain after success. Treat an explicit response
+    # token or checked/success state as proof; otherwise wait for the visible
+    # challenge itself to disappear instead of assuming success from missing text.
     token_selectors = (
         'textarea[name="g-recaptcha-response"]',
         'textarea[name="h-captcha-response"]',
@@ -207,58 +225,72 @@ def _captcha_satisfied(page):
             try:
                 loc = frame.locator(selector)
                 for i in range(min(loc.count(), 4)):
-                    value = loc.nth(i).input_value(timeout=500)
+                    value = loc.nth(i).input_value(timeout=400)
                     if value and value.strip():
                         return True
             except Exception:
                 continue
-    if not _challenge_text_visible(page):
-        return True
-    try:
-        body = (page.locator("body").inner_text(timeout=1500) or "").lower()
-        if any(x in body for x in ("인증 완료", "검증 완료", "확인되었습니다", "verification complete")):
-            return True
-    except Exception:
-        pass
-    return False
+        try:
+            checked = frame.locator(
+                'input[type="checkbox"]:checked, [role="checkbox"][aria-checked="true"], '
+                '[data-state="solved"], [data-status="success"]'
+            )
+            if checked.count() and any(checked.nth(i).is_visible() for i in range(min(checked.count(), 4))):
+                return True
+        except Exception:
+            pass
+    if _challenge_text_visible(page):
+        return False
+    # A widget that is still visible without a response token is not yet passed.
+    return not _captcha_visible(page)
 
 
-def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240, force_manual=False):
+def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240):
     if not _captcha_visible(page):
         return
     deadline = time.monotonic() + timeout_seconds
-    prompt_after = 10 if force_manual else 70
+    prompt_after = 75
     prompted = False
     while time.monotonic() < deadline:
         if page.is_closed():
             raise RuntimeError("인증 대기 중 브라우저가 종료되었습니다.")
         try:
-            page.wait_for_timeout(2500)
-            page.wait_for_load_state("networkidle", timeout=2500)
+            page.wait_for_timeout(2000)
         except Exception:
-            pass
+            if page.is_closed():
+                raise RuntimeError("인증 대기 중 브라우저가 종료되었습니다.")
         if _captcha_satisfied(page):
             return
         elapsed = timeout_seconds - max(0, deadline - time.monotonic())
-        # After the site's normal auto-check window, let the server validate
-        # the challenge through the actual submit action when the form is ready.
-        # This avoids waiting for an iframe to disappear when its success state
-        # is represented only by a provider-side callback.
-        if elapsed >= prompt_after:
-            if not force_manual:
-                submit = _submit_button(page)
-                if submit is not None and submit.is_enabled():
-                    return
-            if not prompted:
-                if not checkpoint(site, stage, page.url):
-                    raise RuntimeError("사용자 인증 대기 중 작업이 취소되었습니다.")
-                prompted = True
-    raise TimeoutError(f"{site}: 자동/수동 인증이 {timeout_seconds}초 안에 완료된 것으로 확인되지 않았습니다.")
+        # Allow the site's automatic verification to finish first. Only ask the
+        # user after 75 seconds if a visible challenge is still blocking progress.
+        if elapsed >= prompt_after and not prompted:
+            if not checkpoint(site, stage, page.url):
+                raise RuntimeError("사용자 인증 대기 중 작업이 취소되었습니다.")
+            prompted = True
+    raise TimeoutError(f"{site}: 자동 인증 대기 75초 후에도 인증 완료 상태를 확인하지 못했습니다.")
 
 
 def _submit_button(page):
+    # Prefer the submit control belonging to the form that contains the title.
+    title = page.locator('input[name="wr_subject"], input#wr_subject, input[name="subject"], input[name="title"]').first
+    if title.count():
+        try:
+            form = title.locator("xpath=ancestor::form[1]")
+            for selector in (
+                '#btn_submit', 'button[type="submit"]', 'input[type="submit"]',
+                'button:has-text("작성완료")', 'button:has-text("등록")',
+                'input[type="button"][value*="작성"]', 'input[type="button"][value*="등록"]'
+            ):
+                loc = form.locator(selector)
+                for i in range(min(loc.count(), 8)):
+                    item = loc.nth(i)
+                    if _visible(item) and item.is_enabled():
+                        return item
+        except Exception:
+            pass
     selectors = [
-        'button:has-text("작성완료")', 'button:has-text("등록")',
+        '#btn_submit', 'button:has-text("작성완료")', 'button:has-text("등록")',
         'input[type="submit"][value*="작성"]', 'input[type="submit"][value*="등록"]',
         'button[type="submit"]', 'input[type="submit"]',
         'a:has-text("작성완료")', 'a:has-text("등록")'
@@ -267,35 +299,42 @@ def _submit_button(page):
         loc = page.locator(selector)
         for i in range(min(loc.count(), 8)):
             item = loc.nth(i)
-            if _visible(item):
+            if _visible(item) and item.is_enabled():
                 return item
     return None
 
 
-def _verify_post(page, title, board_url):
-    page.wait_for_timeout(1500)
-    current = page.url
-    if re.search(r"(wr_id=\d+|/\d+/?$)", current) and current.rstrip("/") != board_url.rstrip("/"):
-        return current
-    try:
-        body = page.locator("body").inner_text(timeout=4000)
-        if title in body and ("수정" in body or "삭제" in body or "작성자" in body):
-            return current
-        # A successful form submission may redirect back to the board; find the new post link.
-        links = page.locator("a")
-        for i in range(min(links.count(), 300)):
-            a = links.nth(i)
+def _verify_post(page, title, board_url, timeout_seconds=12):
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        if page.is_closed():
+            return None
+        current = page.url
+        if re.search(r"(wr_id=\\d+|/\\d+/?$)", current) and current.rstrip("/") != board_url.rstrip("/"):
             try:
-                if title in (a.inner_text(timeout=300) or ""):
-                    href = a.get_attribute("href")
-                    if href:
-                        return urljoin(current, href)
+                body = page.locator("body").inner_text(timeout=1500)
+                if title in body:
+                    return current
             except Exception:
-                continue
-    except Exception:
-        pass
+                pass
+        try:
+            body = page.locator("body").inner_text(timeout=1500)
+            if title in body and ("수정" in body or "삭제" in body or "작성자" in body):
+                return current
+            links = page.locator("a")
+            for i in range(min(links.count(), 350)):
+                a = links.nth(i)
+                try:
+                    if (a.inner_text(timeout=250) or "").strip() == title:
+                        href = a.get_attribute("href")
+                        if href:
+                            return urljoin(current, href)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        page.wait_for_timeout(700)
     return None
-
 
 def _select_uami_category(page):
     # UAMI's board requires the category value "기타" before submission.
