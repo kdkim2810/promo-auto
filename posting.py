@@ -245,11 +245,11 @@ def _captcha_satisfied(page):
     return not _captcha_visible(page)
 
 
-def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240):
+def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240, force_manual=False):
     if not _captcha_visible(page):
         return
     deadline = time.monotonic() + timeout_seconds
-    prompt_after = 75
+    prompt_after = 20
     prompted = False
     while time.monotonic() < deadline:
         if page.is_closed():
@@ -264,10 +264,16 @@ def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240):
         elapsed = timeout_seconds - max(0, deadline - time.monotonic())
         # Allow the site's automatic verification to finish first. Only ask the
         # user after 75 seconds if a visible challenge is still blocking progress.
-        if elapsed >= prompt_after and not prompted:
-            if not checkpoint(site, stage, page.url):
-                raise RuntimeError("사용자 인증 대기 중 작업이 취소되었습니다.")
-            prompted = True
+        if elapsed >= prompt_after:
+            submit = _submit_button(page)
+            if not force_manual and submit is not None and submit.is_enabled():
+                # The site may validate an automatic challenge only when the
+                # actual post form is submitted. Let the server be authoritative.
+                return
+            if not prompted:
+                if not checkpoint(site, stage, page.url):
+                    raise RuntimeError("사용자 인증 대기 중 작업이 취소되었습니다.")
+                prompted = True
     raise TimeoutError(f"{site}: 자동 인증 대기 75초 후에도 인증 완료 상태를 확인하지 못했습니다.")
 
 
@@ -693,28 +699,57 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
             page.wait_for_load_state("networkidle", timeout=8000)
         except Exception:
             pass
-    _human_checkpoint(page, checkpoint, site, "등록 전 봇 확인", timeout_seconds=240)
+    _human_checkpoint(page, checkpoint, site, "등록 전 봇 확인", timeout_seconds=180)
     submit = _submit_button(page)
     if submit is None:
         raise RuntimeError("게시글 등록 버튼을 찾지 못했습니다. 작성 화면에서 직접 확인이 필요합니다.")
-    _human_checkpoint(page, checkpoint, site, "등록 전 봇 확인")
-    submit.click(timeout=8000)
-    page.wait_for_timeout(1200)
-    if _captcha_visible(page):
-        page.wait_for_timeout(3500)
-        if page.locator('input[name="wr_subject"], input#wr_subject').count():
-            _human_checkpoint(
-                page, checkpoint, site, "등록 후 봇 확인",
-                timeout_seconds=180, force_manual=True
-            )
-            if page.locator('input[name="wr_subject"], input#wr_subject').count():
-                submit = _submit_button(page)
-                if submit:
-                    submit.click(timeout=8000)
-                    page.wait_for_timeout(2500)
 
-    result_url = _verify_post(page, title, board_url)
+    def click_submit():
+        current = _submit_button(page)
+        if current is None or not current.is_enabled():
+            raise RuntimeError(f"{site}: 게시글 작성완료 버튼이 없거나 비활성 상태입니다.")
+        current.click(timeout=10000)
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=8000)
+        except Exception:
+            pass
+        page.wait_for_timeout(1200)
+
+    click_submit()
+    result_url = _verify_post(page, title, board_url, timeout_seconds=10)
+
+    # If the site kept the editor open and still shows a challenge, give its
+    # automatic verification one more short window and retry exactly once.
+    # Never repeat an uncertain submission after the post has appeared.
+    form_still_open = page.locator(
+        'input[name="wr_subject"], input#wr_subject, input[name="subject"], input[name="title"]'
+    ).count() > 0
+    if not result_url and form_still_open and _captcha_visible(page):
+        log(f"{site}: 등록 화면 유지 및 인증 표시 감지. 자동 검증 대기 후 1회 재시도")
+        _human_checkpoint(page, checkpoint, site, "등록 재시도 전 자동 인증", timeout_seconds=150)
+        click_submit()
+        result_url = _verify_post(page, title, board_url, timeout_seconds=10)
+
+    # A second rejection is the only point at which manual interaction is requested.
+    form_still_open = page.locator(
+        'input[name="wr_subject"], input#wr_subject, input[name="subject"], input[name="title"]'
+    ).count() > 0
+    if not result_url and form_still_open and _captcha_visible(page):
+        log(f"{site}: 자동 등록 재시도 후에도 인증이 남아 있어 수동 확인 대기")
+        _human_checkpoint(
+            page, checkpoint, site, "자동 인증 실패 후 수동 확인",
+            timeout_seconds=180, force_manual=True
+        )
+        click_submit()
+        result_url = _verify_post(page, title, board_url, timeout_seconds=10)
+
     if not result_url:
+        try:
+            page_text = re.sub(r"\\s+", " ", page.locator("body").inner_text(timeout=2500) or "")[:600]
+        except Exception:
+            page_text = ""
+        if page_text:
+            log(f"{site}: 게시 응답 페이지 내용: {page_text}")
         raise RuntimeError("등록 여부를 확인하지 못했습니다. 중복 등록 방지를 위해 자동 재등록하지 않았습니다.")
     log(f"{site} 게시 완료 확인: {result_url} (이미지 첨부: {'예' if image_attached else '아니오'})")
     return result_url
