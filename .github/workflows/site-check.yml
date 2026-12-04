@@ -1,11 +1,7 @@
 name: Promo site access check
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
-  schedule:
-    - cron: "*/15 * * * *"
 
 concurrency:
   group: promo-site-access-check
