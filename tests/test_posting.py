@@ -132,10 +132,10 @@ class FakePage:
 
 
 class LinfreeAttendanceTests(unittest.TestCase):
-    def test_linfree_has_sixty_second_minimum_plus_settlement_buffer(self):
+    def test_linfree_requires_five_minute_minimum_plus_settlement_buffer(self):
         import inspect
         signature = inspect.signature(posting._linfree_attendance)
-        self.assertEqual(signature.parameters["wait_seconds"].default, 60)
+        self.assertEqual(signature.parameters["wait_seconds"].default, 300)
         self.assertEqual(signature.parameters["settle_buffer_seconds"].default, 5)
 
     def test_missing_image_is_reported_without_blocking_post(self):
@@ -170,7 +170,7 @@ class LinfreeAttendanceTests(unittest.TestCase):
         self.assertTrue(any("본인 계정 100P 지급 확인" in item for item in logs))
         self.assertTrue(any("최소 75초 + 안정화 대기 완료" in item for item in logs))
 
-    def test_existing_attendance_skips_wait_and_persists_completion(self):
+    def test_existing_attendance_without_timestamp_waits_full_window(self):
         import json
         import tempfile
         from pathlib import Path
@@ -178,15 +178,16 @@ class LinfreeAttendanceTests(unittest.TestCase):
             state_path = Path(folder) / "linfree-attendance-state.json"
             page = FakePage(attended=True)
             logs = []
-            posting._linfree_attendance(
-                page, "testuser", logs.append, wait_seconds=60,
-                settle_buffer_seconds=5, state_path=state_path
-            )
+            with patch("posting.time.monotonic", side_effect=lambda: page.clock):
+                posting._linfree_attendance(
+                    page, "testuser", logs.append, wait_seconds=60,
+                    settle_buffer_seconds=5, state_path=state_path
+                )
             self.assertEqual(page.clicked, 0)
-            self.assertLess(sum(page.waits), 6000)
+            self.assertGreaterEqual(sum(page.waits), 60_000)
             state = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertTrue(state["settled"])
-            self.assertTrue(any("재실행 대기 생략" in item for item in logs))
+            self.assertTrue(any("완료 시각 미확인" in item for item in logs))
 
 
     def test_legacy_attendance_state_is_not_trusted(self):
