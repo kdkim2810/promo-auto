@@ -322,7 +322,7 @@ def _fill_first(page, selectors, value):
 
 
 def _fill_body(page, body):
-    # UAMI's rich-text editor may expose its editable document body with
+    # Some rich-text editors expose their editable document body with
     # spellcheck=false instead of a contenteditable attribute.
     root_body = page.locator('body[spellcheck="false"]').first
     try:
@@ -883,20 +883,7 @@ def _attach_image(page, image_path, site, log=None):
             return None
         upload_dialog_processed = True
         try:
-            # The UAMI confirmation is an image, not a real button. Dispatch
-            # one DOM click directly so Playwright never scrolls the dialog.
-            is_uami_confirm = False
-            try:
-                is_uami_confirm = bool(confirm.evaluate("""el =>
-                    el.matches('img.button') &&
-                    (el.getAttribute('src') || '').includes('/cheditor5/icons/button/submit.gif')
-                """))
-            except Exception:
-                pass
-            if is_uami_confirm:
-                confirm.evaluate("(el) => el.click()")
-            else:
-                confirm.click(timeout=7000)
+            confirm.click(timeout=7000)
         except Exception as exc:
             if log:
                 log(f"{site}: 사진 업로더 확인 버튼 클릭 실패: {str(exc)[:140]}")
@@ -1037,21 +1024,19 @@ def _attach_image(page, image_path, site, log=None):
                     )):
                         continue
                     try:
-                        # Before touching another toolbar candidate, check the
-                        # uploader's exact confirmation image in every iframe.
-                        # This prevents Playwright locator clicks from scrolling
-                        # the editor while the confirmation dialog is already open.
+                        # Before touching another toolbar candidate, check for an already-open
+                        # uploader confirmation control in every iframe.
                         exact_page, exact_button = _find_image_confirm(context)
                         if exact_button is not None:
                             confirmed = confirm_uploader_once()
                             if confirmed is True:
                                 return True
                             if confirmed is False:
-                                return report("사진 선택 후 UAMI 확인 버튼 클릭 또는 에디터 반영에 실패함")
+                                return report("사진 선택 후 확인 버튼 클릭 또는 에디터 반영에 실패함")
                             # The confirmation image exists but no selected file
                             # can be proven; stop rather than clicking/scrolling
                             # unrelated editor controls.
-                            return report("UAMI 확인 버튼은 찾았지만 선택된 사진을 확인하지 못함")
+                            return report("확인 버튼은 찾았지만 선택된 사진을 확인하지 못함")
                         key = (frame.url, selector, index)
                         if key in seen:
                             continue
