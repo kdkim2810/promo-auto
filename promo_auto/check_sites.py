@@ -50,9 +50,16 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         for site in SITES:
-            result = check_site(browser, site)
+            result = None
+            for attempt in range(1, 4):
+                result = check_site(browser, site)
+                result["attempt"] = attempt
+                print(json.dumps(result, ensure_ascii=False))
+                if result["result"] == "OK":
+                    break
+                if attempt < 3:
+                    time.sleep(attempt * 10)
             RESULTS.append(result)
-            print(json.dumps(result, ensure_ascii=False))
         browser.close()
     payload = {"generated_at": datetime.now(timezone.utc).isoformat(), "sites": RESULTS}
     out = ROOT / "test_results.json"
