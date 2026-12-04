@@ -419,7 +419,7 @@ class ManualCaptchaHandoffTests(unittest.TestCase):
             checkpoint_calls.append((site, stage, url))
             return True
 
-        with patch("posting.time.monotonic", side_effect=[0, 0.1]):
+        with patch("posting.time.monotonic", side_effect=[0, 0.05, 0.1]):
             posting._human_checkpoint(
                 page, checkpoint, "린프리", "등록 전 보안문자 입력",
                 timeout_seconds=240, force_manual=True, prompt_after_seconds=0
