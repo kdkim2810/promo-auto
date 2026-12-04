@@ -956,13 +956,13 @@ def _attach_image(page, image_path, site, log=None):
                     if confirmed is True:
                         return True
                     return report("사진 선택 후 업로더 확인/에디터 반영에 실패함")
-                if upload_inputs(page, popup=False):
-                    return True
                 if _select_file_in_open_uploader(page, image):
                     confirmed = confirm_uploader_once()
                     if confirmed is True:
                         return True
                     return report("사진 파일 선택 후 업로더 확인/에디터 반영에 실패함")
+                if upload_inputs(page, popup=False):
+                    return True
                 return report("사진 업로더는 열렸지만 사진 추가 파일 선택 컨트롤을 찾지 못함")
             try:
                 loc = frame.locator(selector)
@@ -1026,13 +1026,13 @@ def _attach_image(page, image_path, site, log=None):
                                 if confirmed is True:
                                     return True
                                 return report("사진 선택 후 업로더 확인/에디터 반영에 실패함")
-                            if upload_inputs(page, popup=False):
-                                return True
                             if _select_file_in_open_uploader(page, image):
                                 confirmed = confirm_uploader_once()
                                 if confirmed is True:
                                     return True
                                 return report("사진 파일 선택 후 업로더 확인/에디터 반영에 실패함")
+                            if upload_inputs(page, popup=False):
+                                return True
                             return report("사진 업로더는 열렸지만 사진 추가 파일 선택 컨트롤을 찾지 못함")
                         if upload_inputs(page, popup=False):
                             return True
