@@ -328,17 +328,20 @@ class ImageConfirmDiscoveryTests(unittest.TestCase):
             return ImageConfirmDiscoveryTests.Controls([])
 
     class Body:
+        def __init__(self, text="내 PC 사진 넣기 사진 추가 1장 / 최대 12장 사진"):
+            self.text = text
         def inner_text(self, timeout=None):
-            return "내 PC 사진 넣기 사진 추가 1장 / 최대 12장 사진"
+            return self.text
 
     class Page:
-        def __init__(self, frames):
+        def __init__(self, frames, body_text="내 PC 사진 넣기 사진 추가 1장 / 최대 12장 사진"):
             self.frames = frames
+            self.body_text = body_text
         def is_closed(self):
             return False
         def locator(self, selector):
             if selector == "body":
-                return ImageConfirmDiscoveryTests.Body()
+                return ImageConfirmDiscoveryTests.Body(self.body_text)
             return ImageConfirmDiscoveryTests.Controls([])
 
     class Context:
@@ -348,6 +351,17 @@ class ImageConfirmDiscoveryTests(unittest.TestCase):
     def test_detects_open_uploader_dialog_before_more_toolbar_clicks(self):
         page = self.Page([self.Frame(self.Controls([]))])
         self.assertTrue(posting._uploader_dialog_visible(self.Context([page])))
+
+    def test_empty_uploader_dialog_is_not_treated_as_selected_photo(self):
+        page = self.Page(
+            [self.Frame(self.Controls([]))],
+            body_text="내 PC 사진 넣기 사진 추가 0장 / 최대 12장 사진"
+        )
+        self.assertEqual(posting._uploader_selected_image_count(self.Context([page])), 0)
+
+    def test_selected_photo_count_is_read_before_confirmation(self):
+        page = self.Page([self.Frame(self.Controls([]))])
+        self.assertEqual(posting._uploader_selected_image_count(self.Context([page])), 1)
 
     def test_finds_exact_confirm_button_in_separate_uploader_page(self):
         post_page = self.Page([self.Frame(self.Controls([]))])
