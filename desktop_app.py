@@ -614,6 +614,83 @@ class PromoAuto:
             self.write_log(f"{name} | LOGIN_CHECK | {result}")
             return result
 
+    def capture_page_diagnostic(self, page, site, error):
+        try:
+            if page.is_closed():
+                return None
+            folder = APP_DIR / "diagnostics"
+            folder.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            stem = re.sub(r"[^a-zA-Z0-9가-힣_-]+", "_", site)
+            screenshot = folder / f"{stamp}-{stem}.png"
+            report = folder / f"{stamp}-{stem}.json"
+            try:
+                page.screenshot(path=str(screenshot), full_page=False, timeout=7000)
+            except Exception:
+                screenshot = None
+            details = page.evaluate("""() => {
+                const visible = el => {
+                    const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+                    return r.width > 0 && r.height > 0 && s.display !== 'none' &&
+                        s.visibility !== 'hidden' && Number(s.opacity || 1) > 0;
+                };
+                const safeUrl = value => {
+                    try { const u = new URL(value, location.href); return u.origin + u.pathname; }
+                    catch (_) { return ''; }
+                };
+                const label = el => ((el.innerText || el.value || el.getAttribute('aria-label') ||
+                    el.title || el.getAttribute('alt') || '').trim()).slice(0, 120);
+                return {
+                    url: safeUrl(location.href),
+                    title: document.title || '',
+                    bodyText: (document.body?.innerText || '').slice(0, 2500),
+                    controls: Array.from(document.querySelectorAll(
+                        'button,a,[role="button"],input[type="button"],input[type="submit"]'
+                    )).filter(visible).slice(0, 100).map(el => ({
+                        tag: el.tagName.toLowerCase(), label: label(el),
+                        id: el.id || '', className: String(el.className || '').slice(0, 100),
+                        href: el.tagName === 'A' ? safeUrl(el.href) : ''
+                    })),
+                    inputs: Array.from(document.querySelectorAll('input,textarea,[contenteditable="true"]'))
+                        .filter(visible).slice(0, 80).map(el => ({
+                            tag: el.tagName.toLowerCase(), type: el.type || '',
+                            name: el.name || '', id: el.id || '',
+                            placeholder: el.getAttribute('placeholder') || '',
+                            accept: el.getAttribute('accept') || '',
+                            disabled: !!el.disabled
+                        })),
+                    forms: Array.from(document.forms).slice(0, 30).map(form => ({
+                        id: form.id || '', name: form.name || '',
+                        action: safeUrl(form.action), method: form.method || ''
+                    })),
+                    frames: Array.from(document.querySelectorAll('iframe')).slice(0, 30).map(frame => ({
+                        title: frame.title || '', src: safeUrl(frame.src)
+                    }))
+                };
+            }""")
+            payload = {
+                "captured_at": datetime.now().isoformat(timespec="seconds"),
+                "site": site,
+                "error": str(error)[:500],
+                "page": details,
+                "screenshot": screenshot.name if screenshot else None
+            }
+            report.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            return str(report)
+        except Exception as exc:
+            self.write_log(f"DIAGNOSTIC_CAPTURE_FAILED | {site} | {str(exc)[:180]}")
+            return None
+
+    def handle_dialog(self, dialog):
+        try:
+            self.write_log(f"JAVASCRIPT_DIALOG | {dialog.type} | {str(dialog.message)[:180]}")
+            if dialog.type == "prompt":
+                dialog.dismiss()
+            else:
+                dialog.accept()
+        except Exception:
+            pass
+
     def browser_worker(self):
         context = None
         browser_closed = threading.Event()
