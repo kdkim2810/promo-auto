@@ -14,7 +14,7 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-APP_VERSION = "1.1.7"
+APP_VERSION = "1.2.3"
 REPOSITORY = "kdkim2810/WowInvenSearch-releases"
 RELEASES_API = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=30"
 APP_DIR = Path(os.environ.get("PROMO_AUTO_DATA_DIR") or (Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "PromoAuto"))
