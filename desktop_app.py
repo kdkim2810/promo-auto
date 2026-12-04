@@ -564,6 +564,13 @@ class PromoAuto:
 
 
 if __name__ == "__main__":
+    # A lightweight bootloader/Python-runtime handshake used by the external
+    # updater before it replaces the currently installed executable.
+    if len(sys.argv) >= 3 and sys.argv[1] == "--promo-update-healthcheck":
+        marker = Path(sys.argv[2])
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("python-started", encoding="utf-8")
+        raise SystemExit(0)
     smoke_test = "--smoke-test" in sys.argv
     if not smoke_test and check_for_updates():
         raise SystemExit(0)
