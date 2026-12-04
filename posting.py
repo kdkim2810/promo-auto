@@ -138,11 +138,29 @@ def _captcha_visible(page):
         return False
 
 
-def _human_checkpoint(page, checkpoint, site, stage):
+def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=180):
     if not _captcha_visible(page):
         return
-    if not checkpoint(site, stage, page.url):
-        raise RuntimeError("사용자 인증 대기 중 작업이 취소되었습니다.")
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        if not checkpoint(site, stage, page.url):
+            raise RuntimeError("사용자 인증 대기 중 작업이 취소되었습니다.")
+        # Do not treat clicking the dialog's OK button as proof that the challenge passed.
+        # Wait for the challenge to disappear or for the site to navigate to its next step.
+        stable_clear = 0
+        for _ in range(10):
+            page.wait_for_timeout(500)
+            if page.is_closed():
+                raise RuntimeError("인증 대기 중 브라우저가 종료되었습니다.")
+            if not _captcha_visible(page):
+                stable_clear += 1
+            else:
+                stable_clear = 0
+            if stable_clear >= 4:
+                return
+        if not _captcha_visible(page):
+            return
+    raise TimeoutError(f"{site}: 사람 인증이 {timeout_seconds}초 안에 완료된 것으로 확인되지 않았습니다.")
 
 
 def _submit_button(page):
@@ -186,8 +204,72 @@ def _verify_post(page, title, board_url):
     return None
 
 
+def _select_uami_category(page):
+    # UAMI's board requires the category value "기타" before submission.
+    for selector in ('select[name="ca_name"]', 'select[name="wr_1"]', 'select[name="category"]'):
+        loc = page.locator(selector)
+        if loc.count() and _visible(loc):
+            options = loc.locator("option")
+            for i in range(options.count()):
+                option = options.nth(i)
+                if (option.inner_text() or "").strip() == "기타" or (option.get_attribute("value") or "").strip() == "기타":
+                    loc.select_option(label="기타")
+                    return True
+    labels = page.locator("label")
+    for i in range(min(labels.count(), 100)):
+        label = labels.nth(i)
+        if _visible(label) and (label.inner_text() or "").strip() == "기타":
+            label.click(timeout=3000)
+            return True
+    for selector in ('input[type="radio"][value="기타"]', 'input[type="radio"][data-label="기타"]'):
+        loc = page.locator(selector)
+        if loc.count() and _visible(loc):
+            loc.check(timeout=3000)
+            return True
+    return False
+
+
+def _attach_image(page, image_path, site):
+    if not image_path or not Path(image_path).is_file():
+        raise RuntimeError(f"{site}: 홍보 이미지 파일을 찾지 못했습니다: {image_path}")
+    inputs = page.locator('input[type="file"]')
+    for i in range(inputs.count()):
+        item = inputs.nth(i)
+        try:
+            accept = (item.get_attribute("accept") or "").lower()
+            if not accept or "image" in accept:
+                item.set_input_files(image_path, timeout=10000)
+                return True
+        except Exception:
+            continue
+    # Some editors create the file input only after the user-facing image/add button is clicked.
+    labels = page.locator("button, a, label, [role=button]")
+    keywords = ("사진 추가", "이미지 추가", "사진첨부", "이미지첨부", "파일첨부", "사진", "이미지")
+    for i in range(min(labels.count(), 100)):
+        item = labels.nth(i)
+        if not _visible(item):
+            continue
+        text = (item.inner_text() or item.get_attribute("aria-label") or item.get_attribute("title") or "").strip()
+        if not any(word in text for word in keywords):
+            continue
+        try:
+            with page.expect_file_chooser(timeout=2500) as chooser_info:
+                item.click(timeout=3000)
+            chooser_info.value.set_files(image_path, timeout=10000)
+            return True
+        except Exception:
+            # Click may reveal a hidden input rather than opening a native chooser.
+            inputs = page.locator('input[type="file"]')
+            if inputs.count():
+                inputs.last.set_input_files(image_path, timeout=10000)
+                return True
+    raise RuntimeError(f"{site}: 사진 추가 컨트롤을 찾지 못해 홍보 이미지를 첨부하지 못했습니다. 이미지 없이 게시하지 않습니다.")
+
+
 def publish_one(page, site, board_url, title, body, image_path, checkpoint, log):
     _find_write_page(page, board_url)
+    if site == "UAMI7" and not _select_uami_category(page):
+        raise RuntimeError("UAMI7: 분류에서 '기타'를 선택하지 못했습니다. 임의 분류로 게시하지 않습니다.")
     if not _fill_first(page, [
         'input[name="wr_subject"]', 'input#wr_subject',
         'input[name="subject"]', 'input[name="title"]',
@@ -197,42 +279,23 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log)
     if not _fill_body(page, body):
         raise RuntimeError("본문 입력란을 찾지 못했습니다. 에디터 구조 확인이 필요합니다.")
 
-    image_attached = False
-    if image_path and Path(image_path).is_file():
-        file_inputs = page.locator('input[type="file"]')
-        if file_inputs.count():
-            # Prefer an image-specific file input; fall back to the first upload control.
-            chosen = None
-            for i in range(file_inputs.count()):
-                item = file_inputs.nth(i)
-                hint = " ".join(filter(None, [
-                    item.get_attribute("name"), item.get_attribute("accept"),
-                    item.get_attribute("id"), item.get_attribute("class")
-                ])).lower()
-                if "image" in hint or "file" in hint or "bf_file" in hint:
-                    chosen = item
-                    break
-            chosen = chosen or file_inputs.first
-            chosen.set_input_files(image_path, timeout=8000)
-            image_attached = True
-    if image_path and not image_attached:
-        log(f"{site}: 첨부 가능한 파일 입력란이 없어 배너 첨부를 건너뜁니다.")
+    image_attached = _attach_image(page, image_path, site)
+    log(f"{site}: 홍보 이미지 첨부 확인 완료")
 
     _human_checkpoint(page, checkpoint, site, "등록 전 봇 확인")
     submit = _submit_button(page)
     if submit is None:
         raise RuntimeError("게시글 등록 버튼을 찾지 못했습니다. 작성 화면에서 직접 확인이 필요합니다.")
+    _human_checkpoint(page, checkpoint, site, "등록 전 봇 확인")
     submit.click(timeout=8000)
-    page.wait_for_timeout(1800)
+    page.wait_for_timeout(1200)
     if _captcha_visible(page):
-        if not checkpoint(site, "등록 후 봇 확인", page.url):
-            raise RuntimeError("봇 확인 단계가 취소되었습니다.")
-        # CAPTCHA solved manually; resubmit only if the form remains visible.
+        _human_checkpoint(page, checkpoint, site, "등록 후 봇 확인", timeout_seconds=240)
         if page.locator('input[name="wr_subject"], input#wr_subject').count():
             submit = _submit_button(page)
             if submit:
                 submit.click(timeout=8000)
-                page.wait_for_timeout(1800)
+                page.wait_for_timeout(2500)
 
     result_url = _verify_post(page, title, board_url)
     if not result_url:
