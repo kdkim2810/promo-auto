@@ -301,7 +301,7 @@ class ImageConfirmDiscoveryTests(unittest.TestCase):
         def get_attribute(self, name):
             return None
         def evaluate(self, script):
-            return {"top": self.bottom - 20, "left": self.left, "bottom": self.bottom, "interactive": True}
+            return {"top": self.bottom - 20, "left": self.left, "bottom": self.bottom, "dialogTop": 0, "dialogBottom": 410, "clickable": True}
 
     class Controls:
         def __init__(self, items):
@@ -315,9 +315,9 @@ class ImageConfirmDiscoveryTests(unittest.TestCase):
         def __init__(self, controls):
             self.controls = controls
         def locator(self, selector):
-            if selector == "button" or selector == '[onclick]':
-                return self.controls
-            if selector == "img":
+            if selector == "body":
+                return ImageConfirmDiscoveryTests.Body()
+            if selector in ("button", '[onclick]', "img.button"):
                 return self.controls
             return ImageConfirmDiscoveryTests.Controls([])
 
