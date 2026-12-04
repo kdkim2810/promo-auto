@@ -1,14 +1,16 @@
 import os
 import sys
+import json
 import queue
 import threading
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 from pathlib import Path
 from datetime import datetime
 from playwright.sync_api import sync_playwright
 import keyring
-from updater import check_for_updates
+from updater import APP_VERSION, check_for_updates
+from posting import BOARD_URLS, PROMO_TITLE, PROMO_BODY, publish_one
 
 SITES = [
     ("프리베네", "https://freebene.com/"),
@@ -31,35 +33,42 @@ LOG = APP_DIR / "promo-auto.log"
 class PromoAuto:
     def __init__(self, root):
         self.root = root
-        root.title("Promo Auto - 접속 및 로그인 테스트")
+        root.title(f"Promo Auto v{APP_VERSION} - 게시글 자동 등록")
         root.geometry("820x610")
         root.minsize(740, 560)
         root.protocol("WM_DELETE_WINDOW", self.close_app)
         APP_DIR.mkdir(parents=True, exist_ok=True)
 
-        ttk.Label(root, text="Promo Auto", font=("맑은 고딕", 18, "bold")).pack(pady=(14, 2))
-        ttk.Label(root, text="내 PC 인터넷 회선으로 5개 사이트 접속을 확인합니다.").pack(pady=(0, 12))
+        ttk.Label(root, text="Promo Auto", font=("맑은 고딕", 18, "bold")).pack(pady=(10, 1))
+        ttk.Label(root, text=f"버전 {APP_VERSION}").pack(pady=(0, 2))
+        ttk.Label(root, text="5개 게시판에 동일한 홍보글을 등록하고 결과 URL을 관리합니다.").pack(pady=(0, 8))
         self.status = tk.StringVar(value="대기 중")
         ttk.Label(root, textvariable=self.status).pack()
 
         self.tree = ttk.Treeview(root, columns=("state", "detail"), show="headings", height=8)
         self.tree.heading("state", text="사이트")
-        self.tree.heading("detail", text="접속 결과")
+        self.tree.heading("detail", text="게시 결과 / URL")
         self.tree.column("state", width=150, anchor="center")
         self.tree.column("detail", width=560)
         self.tree.pack(fill="both", expand=True, padx=16, pady=12)
 
         self.row_details = {}
         for name, _ in SITES:
-            self.row_details[name] = "검사 대기"
-            self.tree.insert("", "end", iid=name, values=(name, "검사 대기"))
+            self.row_details[name] = "미등록"
+            self.tree.insert("", "end", iid=name, values=(name, "미등록"))
 
         buttons = ttk.Frame(root)
         buttons.pack(pady=8)
-        self.run_btn = ttk.Button(buttons, text="접속 테스트 시작", command=self.start)
-        self.run_btn.pack(side="left", padx=5)
+        self.run_btn = ttk.Button(buttons, text="브라우저 열기 / 다시 열기", command=self.start)
+        self.run_btn.pack(side="left", padx=4)
+        self.image_btn = ttk.Button(buttons, text="홍보 이미지 선택", command=self.choose_image)
+        self.image_btn.pack(side="left", padx=4)
+        self.post_btn = ttk.Button(buttons, text="5개 사이트 게시 시작", command=self.start_posting, state="disabled")
+        self.post_btn.pack(side="left", padx=4)
+        self.retry_failed_btn = ttk.Button(buttons, text="실패 사이트만 재등록", command=self.retry_failed, state="disabled")
+        self.retry_failed_btn.pack(side="left", padx=4)
         self.retry_btn = ttk.Button(buttons, text="린프리 재검사", command=self.retry_linfree, state="disabled")
-        self.retry_btn.pack(side="left", padx=5)
+        self.retry_btn.pack(side="left", padx=4)
         self.login_btn = ttk.Button(buttons, text="선택 사이트 로그인", command=self.open_selected_login, state="disabled")
         self.login_btn.pack(side="left", padx=5)
         self.verify_login_btn = ttk.Button(buttons, text="로그인 상태 확인", command=self.verify_selected_login, state="disabled")
@@ -72,9 +81,8 @@ class PromoAuto:
 
         ttk.Label(
             root,
-            text="사이트 행을 선택하고 '선택 사이트 로그인'을 누른 뒤 브라우저에서 직접 로그인하세요.\n"
-                 "계정 설정에 정보를 저장하면 자동 로그인을 시도합니다. 저장 정보는 Windows 자격 증명 관리자에 보관됩니다.\n"
-                 "로그인 세션도 이 PC에 저장되며, CAPTCHA·추가 인증은 직접 처리해야 합니다.",
+            text="계정 정보와 로그인 세션은 이 PC에 저장됩니다. CAPTCHA·추가 인증은 브라우저에서 직접 처리하세요.\n"
+                 "등록 성공 URL은 보존되며, 실패한 사이트만 다시 등록할 수 있습니다. 등록 여부가 불명확하면 중복 방지를 위해 자동 재시도하지 않습니다.",
             foreground="#555",
             justify="center"
         ).pack(pady=(2, 12))
@@ -83,6 +91,20 @@ class PromoAuto:
         self.worker_running = False
         self.browser_ready = False
         self.closing = False
+        self.image_path = ""
+        self.results_path = APP_DIR / "post-results.json"
+        self.post_results = {name: {"status": "미등록", "url": ""} for name, _ in SITES}
+        try:
+            saved = json.loads(self.results_path.read_text(encoding="utf-8"))
+            for name in self.post_results:
+                if name in saved and isinstance(saved[name], dict):
+                    self.post_results[name] = saved[name]
+                    self.set_row(name, self._result_label(name))
+        except Exception:
+            pass
+        self.image_path_file = APP_DIR / "promo-image-path.txt"
+        if self.image_path_file.exists():
+            self.image_path = self.image_path_file.read_text(encoding="utf-8").strip()
 
     def write_log(self, text):
         with LOG.open("a", encoding="utf-8") as f:
@@ -101,6 +123,54 @@ class PromoAuto:
         self.worker_running = True
         self.run_btn.configure(state="disabled")
         threading.Thread(target=self.browser_worker, daemon=True).start()
+
+    def _result_label(self, name):
+        item = self.post_results.get(name, {})
+        status, url = item.get("status", "미등록"), item.get("url", "")
+        return f"{status} | {url}" if url else status
+
+    def _save_results(self):
+        self.results_path.write_text(json.dumps(self.post_results, ensure_ascii=False, indent=2), encoding="utf-8")
+        for name in self.post_results:
+            self.set_row(name, self._result_label(name))
+        failed = any(v.get("status") != "게시 성공" for v in self.post_results.values())
+        self.root.after(0, lambda: self.retry_failed_btn.configure(state="normal" if self.browser_ready and failed else "disabled"))
+
+    def choose_image(self):
+        path = filedialog.askopenfilename(title="게시글에 첨부할 홍보 배너 선택",
+            filetypes=[("이미지 파일", "*.png *.jpg *.jpeg *.webp"), ("모든 파일", "*.*")])
+        if path:
+            self.image_path = path
+            self.image_path_file.write_text(path, encoding="utf-8")
+            self.set_status(f"홍보 이미지 선택됨: {Path(path).name}")
+
+    def start_posting(self):
+        if not self.browser_ready:
+            messagebox.showinfo("브라우저 필요", "먼저 브라우저를 열어 로그인 상태를 확인하세요.")
+            return
+        if not self.image_path or not Path(self.image_path).is_file():
+            messagebox.showwarning("홍보 이미지 필요", "홍보 이미지 선택 버튼으로 배너 원본을 한 번 지정하세요.")
+            return
+        self.commands.put("post_all")
+        self.set_status("5개 사이트 게시 준비 중...")
+
+    def retry_failed(self):
+        if self.browser_ready:
+            self.commands.put("retry_failed")
+            self.set_status("실패 사이트만 재등록 준비 중...")
+
+    def captcha_checkpoint(self, site, stage, url):
+        event = threading.Event()
+        answer = {"ok": False}
+        def ask():
+            answer["ok"] = messagebox.askokcancel(
+                f"{site} 봇 확인 필요",
+                f"{site}에서 사람 인증이 필요합니다.\n\n브라우저에서 인증을 직접 완료한 뒤 확인을 누르세요.\n단계: {stage}\n{url}\n\n취소하면 이 사이트 등록은 중단됩니다."
+            )
+            event.set()
+        self.root.after(0, ask)
+        event.wait()
+        return answer["ok"]
 
     def retry_linfree(self):
         if self.browser_ready:
@@ -387,24 +457,43 @@ class PromoAuto:
                 page.on("dialog", lambda dialog: dialog.accept() if dialog.type == "alert" else dialog.dismiss())
                 self.browser_ready = True
                 self.root.after(0, lambda: self.retry_btn.configure(state="normal"))
+                self.root.after(0, lambda: self.post_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.login_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.verify_login_btn.configure(state="normal"))
 
-                successes = 0
-                for name, url in SITES:
-                    detail = self.inspect_page(page, name, url)
-                    self.close_site_popups(page)
-                    if detail.startswith("접속 성공"):
-                        successes += 1
-
-                # Leave the browser on Linfree for the user's normal human verification.
-                page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
-                self.set_status(f"초기 검사 완료: {successes}/5 성공 | 브라우저에서 인증 후 재검사 가능")
-                self.write_log(f"초기 검사 완료: {successes}/5")
+                self.set_status("브라우저 실행됨 | 자동 전체 접속테스트는 생략합니다.")
+                self.write_log("브라우저 실행됨 | 초기 전체 접속테스트 생략")
 
                 while True:
-                    command = self.commands.get()
+                    try:
+                        command = self.commands.get(timeout=1)
+                    except queue.Empty:
+                        if context.is_closed() or not context.pages:
+                            break
+                        continue
+                    if context.is_closed() or not context.pages:
+                        break
+                    if command in ("post_all", "retry_failed"):
+                        if command == "post_all":
+                            targets = [n for n, _ in SITES if self.post_results[n].get("status") != "게시 성공"]
+                        else:
+                            targets = [n for n, _ in SITES if self.post_results[n].get("status", "").startswith("실패")]
+                        for name in targets:
+                            if context.is_closed() or not context.pages:
+                                break
+                            self.post_results[name] = {"status": "등록 진행 중", "url": ""}
+                            self._save_results()
+                            try:
+                                result_url = publish_one(page, name, BOARD_URLS[name], PROMO_TITLE, PROMO_BODY,
+                                    self.image_path, self.captcha_checkpoint, self.write_log)
+                                self.post_results[name] = {"status": "게시 성공", "url": result_url}
+                            except Exception as exc:
+                                self.post_results[name] = {"status": f"실패: {str(exc)[:130]}", "url": ""}
+                                self.write_log(f"{name} 게시 실패: {exc}")
+                            self._save_results()
+                        self.set_status("게시 작업 종료 | 5개 사이트별 URL/실패 상태를 확인하세요.")
+                    elif isinstance(command, tuple) and command[0] == "open_login":
                     if isinstance(command, tuple) and command[0] == "open_login":
                         _, name, url = command
                         try:
@@ -448,6 +537,8 @@ class PromoAuto:
             if not self.closing:
                 self.root.after(0, lambda: self.run_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.retry_btn.configure(state="disabled"))
+                self.root.after(0, lambda: self.post_btn.configure(state="disabled"))
+                self.root.after(0, lambda: self.retry_failed_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.login_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.verify_login_btn.configure(state="disabled"))
