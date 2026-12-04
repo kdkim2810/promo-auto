@@ -7,6 +7,7 @@ from tkinter import ttk, messagebox
 from pathlib import Path
 from datetime import datetime
 from playwright.sync_api import sync_playwright
+import keyring
 from updater import check_for_updates
 
 SITES = [
@@ -24,7 +25,7 @@ LOG = APP_DIR / "promo-auto.log"
 class PromoAuto:
     def __init__(self, root):
         self.root = root
-        root.title("Promo Auto - 사이트 접속 확인")
+        root.title("Promo Auto - 접속 및 로그인 테스트")
         root.geometry("820x610")
         root.minsize(740, 560)
         root.protocol("WM_DELETE_WINDOW", self.close_app)
@@ -57,6 +58,8 @@ class PromoAuto:
         self.login_btn.pack(side="left", padx=5)
         self.verify_login_btn = ttk.Button(buttons, text="로그인 상태 확인", command=self.verify_selected_login, state="disabled")
         self.verify_login_btn.pack(side="left", padx=5)
+        self.credentials_btn = ttk.Button(buttons, text="계정 설정", command=self.configure_credentials)
+        self.credentials_btn.pack(side="left", padx=5)
         self.close_browser_btn = ttk.Button(buttons, text="브라우저 종료", command=self.stop_browser, state="disabled")
         self.close_browser_btn.pack(side="left", padx=5)
         ttk.Button(buttons, text="로그 폴더 열기", command=self.open_log_folder).pack(side="left", padx=5)
@@ -64,8 +67,8 @@ class PromoAuto:
         ttk.Label(
             root,
             text="사이트 행을 선택하고 '선택 사이트 로그인'을 누른 뒤 브라우저에서 직접 로그인하세요.\n"
-                 "로그인이 끝나면 '로그인 상태 확인'을 누르세요. 계정·비밀번호는 프로그램에 저장하거나 전송하지 않습니다.\n"
-                 "로그인 세션은 이 PC에만 저장됩니다.",
+                 "계정 설정에 정보를 저장하면 자동 로그인을 시도합니다. 저장 정보는 Windows 자격 증명 관리자에 보관됩니다.\n"
+                 "로그인 세션도 이 PC에 저장되며, CAPTCHA·추가 인증은 직접 처리해야 합니다.",
             foreground="#555",
             justify="center"
         ).pack(pady=(2, 12))
@@ -119,6 +122,50 @@ class PromoAuto:
             self.commands.put(("verify_login", site[0], site[1]))
             self.set_status(f"{site[0]} 로그인 상태 확인 중...")
 
+    def configure_credentials(self):
+        site = self.selected_site()
+        if not site:
+            return
+        name = site[0]
+        dialog = tk.Toplevel(self.root)
+        dialog.title(f"{name} 계정 설정")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        dialog.resizable(False, False)
+        ttk.Label(dialog, text=f"{name} 로그인 계정").grid(row=0, column=0, columnspan=2, padx=14, pady=(14, 8))
+        ttk.Label(dialog, text="아이디 / 이메일").grid(row=1, column=0, sticky="e", padx=8, pady=5)
+        user_var = tk.StringVar(value=keyring.get_password("PromoAuto", f"{name}:username") or "")
+        pass_var = tk.StringVar(value=keyring.get_password("PromoAuto", f"{name}:password") or "")
+        user_entry = ttk.Entry(dialog, textvariable=user_var, width=34)
+        user_entry.grid(row=1, column=1, padx=8, pady=5)
+        ttk.Label(dialog, text="비밀번호").grid(row=2, column=0, sticky="e", padx=8, pady=5)
+        pass_entry = ttk.Entry(dialog, textvariable=pass_var, width=34, show="•")
+        pass_entry.grid(row=2, column=1, padx=8, pady=5)
+        def save():
+            username, password = user_var.get().strip(), pass_var.get()
+            if not username or not password:
+                messagebox.showwarning("입력 확인", "아이디와 비밀번호를 모두 입력하세요.", parent=dialog)
+                return
+            keyring.set_password("PromoAuto", f"{name}:username", username)
+            keyring.set_password("PromoAuto", f"{name}:password", password)
+            self.set_status(f"{name} 계정 정보를 Windows 자격 증명 관리자에 저장했습니다.")
+            self.write_log(f"{name} | CREDENTIALS_SAVED | Windows Credential Manager")
+            dialog.destroy()
+        def delete():
+            for key in (f"{name}:username", f"{name}:password"):
+                try:
+                    keyring.delete_password("PromoAuto", key)
+                except keyring.errors.PasswordDeleteError:
+                    pass
+            self.set_status(f"{name} 저장 계정 정보를 삭제했습니다.")
+            dialog.destroy()
+        actions = ttk.Frame(dialog)
+        actions.grid(row=3, column=0, columnspan=2, pady=12)
+        ttk.Button(actions, text="저장", command=save).pack(side="left", padx=5)
+        ttk.Button(actions, text="저장 정보 삭제", command=delete).pack(side="left", padx=5)
+        ttk.Button(actions, text="취소", command=dialog.destroy).pack(side="left", padx=5)
+        user_entry.focus_set()
+
     def stop_browser(self):
         if self.worker_running:
             self.retry_btn.configure(state="disabled")
@@ -171,6 +218,74 @@ class PromoAuto:
             self.write_log(f"{name} | {url} | {detail}")
             return detail
 
+    def close_site_popups(self, page):
+        try:
+            page.evaluate("""() => {
+                const selectors = [
+                  '[aria-label="닫기"]', '[aria-label="close" i]', '[title="닫기"]',
+                  '.popup-close', '.pop-close', '.modal-close', '.btn-close',
+                  '.close', '.layer-close', '.today-close'
+                ];
+                for (const selector of selectors) {
+                  document.querySelectorAll(selector).forEach(el => {
+                    if (el && el.getClientRects().length) el.click();
+                  });
+                }
+                const labels = ['닫기', '창닫기', '오늘 하루 보지 않기', '오늘 하루 열지 않기', 'close'];
+                document.querySelectorAll('button, a, input[type=button], input[type=submit]').forEach(el => {
+                  const text = ((el.innerText || el.value || el.getAttribute('aria-label') || '')).trim().toLowerCase();
+                  if (labels.includes(text) && el.getClientRects().length) el.click();
+                });
+            }""")
+        except Exception:
+            pass
+
+    def auto_login(self, page, name):
+        username = keyring.get_password("PromoAuto", f"{name}:username")
+        password = keyring.get_password("PromoAuto", f"{name}:password")
+        if not username or not password:
+            return "계정 미등록(수동 로그인 가능)"
+        try:
+            page.wait_for_timeout(1000)
+            password_field = page.locator('input[type="password"]:visible').first
+            if password_field.count() == 0:
+                return "비밀번호 입력란 없음(이미 로그인했거나 별도 로그인 페이지)"
+            candidates = page.locator('input:visible:not([type="password"]):not([type="hidden"]):not([type="submit"])')
+            user_field = None
+            for i in range(min(candidates.count(), 12)):
+                item = candidates.nth(i)
+                typ = (item.get_attribute("type") or "text").lower()
+                name_attr = (item.get_attribute("name") or "").lower()
+                placeholder = (item.get_attribute("placeholder") or "").lower()
+                ident = " ".join([typ, name_attr, placeholder])
+                if typ in ("text", "email", "tel") or any(k in ident for k in ("user", "login", "id", "email", "아이디")):
+                    user_field = item
+                    break
+            if user_field is None:
+                return "아이디 입력란 자동 탐색 실패"
+            user_field.fill(username)
+            password_field.fill(password)
+            submit = page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first
+            if submit.count():
+                submit.click()
+            else:
+                buttons = page.locator('button:visible, a:visible')
+                clicked = False
+                for i in range(min(buttons.count(), 30)):
+                    item = buttons.nth(i)
+                    label = ((item.inner_text() or "") + " " + (item.get_attribute("aria-label") or "")).strip().lower()
+                    if any(word in label for word in ("로그인", "login", "sign in")):
+                        item.click()
+                        clicked = True
+                        break
+                if not clicked:
+                    return "로그인 버튼 자동 탐색 실패(입력만 완료)"
+            page.wait_for_timeout(2500)
+            self.close_site_popups(page)
+            return "자동 로그인 제출 완료(성공 여부 확인 필요)"
+        except Exception as exc:
+            return f"자동 로그인 실패: {str(exc)[:120]}"
+
     def inspect_login_state(self, page, name, url):
         try:
             page.wait_for_timeout(1000)
@@ -219,6 +334,9 @@ class PromoAuto:
                     args=["--start-maximized"]
                 )
                 page = context.pages[0] if context.pages else context.new_page()
+                page.on("dialog", lambda dialog: dialog.accept() if dialog.type == "alert" else dialog.dismiss())
+                page.on("popup", lambda popup: popup.close())
+                context.on("page", lambda new_page: new_page.close() if new_page != page else None)
                 self.browser_ready = True
                 self.root.after(0, lambda: self.retry_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="normal"))
@@ -228,7 +346,8 @@ class PromoAuto:
                 successes = 0
                 for name, url in SITES:
                     detail = self.inspect_page(page, name, url)
-                    if detail.startswith("접속 성공"):
+                    self.close_site_popups(page)
+                    if detail.startswith("접속 성공")
                         successes += 1
 
                 # Leave the browser on Linfree for the user's normal human verification.
@@ -243,12 +362,15 @@ class PromoAuto:
                         try:
                             page.goto(url, wait_until="domcontentloaded", timeout=30000)
                             page.wait_for_timeout(3000)
-                            self.set_status(f"{name}: 브라우저에서 직접 로그인한 뒤 '로그인 상태 확인'을 누르세요.")
-                            self.write_log(f"{name} | LOGIN_PAGE_OPENED | {url}")
+                            self.close_site_popups(page)
+                            auto_result = self.auto_login(page, name)
+                            self.set_status(f"{name}: {auto_result}")
+                            self.write_log(f"{name} | LOGIN_PAGE_OPENED | {url} | {auto_result}")
                         except Exception as exc:
                             self.set_status(f"{name} 로그인 페이지 열기 실패: {str(exc)[:160]}")
                     elif isinstance(command, tuple) and command[0] == "verify_login":
                         _, name, url = command
+                        self.close_site_popups(page)
                         self.inspect_login_state(page, name, url)
                     elif command == "retry_linfree":
                         detail = self.inspect_page(page, "린프리", "https://linfree.net/")
