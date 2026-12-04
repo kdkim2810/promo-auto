@@ -42,7 +42,9 @@ class PromoAuto:
         self.tree.column("detail", width=560)
         self.tree.pack(fill="both", expand=True, padx=16, pady=12)
 
+        self.row_details = {}
         for name, _ in SITES:
+            self.row_details[name] = "검사 대기"
             self.tree.insert("", "end", iid=name, values=(name, "검사 대기"))
 
         buttons = ttk.Frame(root)
@@ -81,6 +83,7 @@ class PromoAuto:
         self.root.after(0, lambda v=value: self.status.set(v))
 
     def set_row(self, name, detail):
+        self.row_details[name] = detail
         self.root.after(0, lambda n=name, d=detail: self.tree.item(n, values=(n, d)))
 
     def start(self):
@@ -183,8 +186,7 @@ class PromoAuto:
                 result = "로그아웃 상태(로그인 필요)"
             else:
                 result = "판별 불가(페이지 표시 확인 필요)"
-            old_values = self.tree.item(name, "values")
-            access_detail = old_values[1] if len(old_values) > 1 else "접속 상태 미확인"
+            access_detail = self.row_details.get(name, "접속 상태 미확인")
             self.set_row(name, f"{access_detail} | {result}")
             self.set_status(f"{name}: {result}")
             self.write_log(f"{name} | LOGIN_CHECK | {result} | title={title}")
