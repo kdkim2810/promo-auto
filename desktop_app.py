@@ -73,9 +73,7 @@ class PromoAuto:
         self.retry_failed_btn.pack(side="left", padx=4)
         self.selected_post_btn = ttk.Button(buttons, text="선택 사이트 게시/재등록", command=self.post_selected, state="disabled")
         self.selected_post_btn.pack(side="left", padx=4)
-        self.login_btn = ttk.Button(buttons, text="선택 사이트 로그인", command=self.open_selected_login, state="disabled")
-        self.login_btn.pack(side="left", padx=5)
-        self.verify_login_btn = ttk.Button(buttons, text="로그인 상태 확인", command=self.verify_selected_login, state="disabled")
+                self.verify_login_btn = ttk.Button(buttons, text="선택 사이트 로그인 상태 확인", command=self.verify_selected_login, state="disabled")
         self.verify_login_btn.pack(side="left", padx=5)
         self.credentials_btn = ttk.Button(buttons, text="계정 설정", command=self.configure_credentials)
         self.credentials_btn.pack(side="left", padx=5)
@@ -184,31 +182,28 @@ class PromoAuto:
         return answer["ok"]
 
     def uami_greeting_checkpoint(self, page):
-        # UAMI requires three separate greetings in its homepage chat before posting.
-        try:
-            body = page.locator("body").inner_text(timeout=5000)
-        except Exception:
-            body = ""
-        if "채창에 인사합시다" not in body and "채팅창에 인사합시다" not in body:
-            return
+        # Mandatory UAMI homepage chat step. Do not infer completion from brittle page text.
+        page.goto("https://uami7.net/", wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(1800)
+        self.close_site_popups(page)
         event = threading.Event()
         answer = {"ok": False}
         def ask():
             answer["ok"] = messagebox.askokcancel(
                 "UAMI7 사전 조건",
-                "UAMI7 메인 화면의 채팅창에서 인사 메시지를 3회 직접 보내세요.\n"
-                "전송을 마친 뒤 확인을 누르면 게시판으로 이동합니다.\n"
-                "채팅 메시지는 자동 전송하지 않습니다."
+                "UAMI7 메인 화면 좌측 채팅방에서 인사 메시지를 3회 직접 전송하세요.\n"
+                "3회 전송을 마친 뒤 확인을 누르면 게시판으로 이동합니다.\n"
+                "이 단계는 매번 확인합니다. 채팅 메시지는 자동 전송하지 않습니다."
             )
             event.set()
         self.root.after(0, ask)
         event.wait()
         if not answer["ok"]:
-            raise RuntimeError("UAMI7 채팅 인사 단계가 취소되었습니다.")
+            raise RuntimeError("UAMI7 채팅 인사 3회 단계가 취소되었습니다.")
         if page.is_closed():
             raise RuntimeError("UAMI7 인사 단계에서 브라우저가 종료되었습니다.")
-        page.wait_for_timeout(2500)
-        self.write_log("UAMI7: 사용자가 메인 화면 채팅 인사 3회 완료를 확인")
+        page.wait_for_timeout(1200)
+        self.write_log("UAMI7: 메인 화면 좌측 채팅 3회 완료 사용자 확인")
 
     def login_checkpoint(self, site, url):
         event = threading.Event()
@@ -252,16 +247,10 @@ class PromoAuto:
     def selected_site(self):
         selection = self.tree.selection()
         if not selection:
-            messagebox.showinfo("사이트 선택", "로그인 테스트할 사이트 행을 먼저 선택하세요.")
+            messagebox.showinfo("사이트 선택", "게시할 사이트 행을 먼저 선택하세요.")
             return None
         name = selection[0]
         return next(((n, u) for n, u in SITES if n == name), None)
-
-    def open_selected_login(self):
-        site = self.selected_site()
-        if site and self.browser_ready:
-            self.commands.put(("open_login", site[0], site[1]))
-            self.set_status(f"{site[0]} 로그인 페이지 여는 중...")
 
     def verify_selected_login(self):
         site = self.selected_site()
@@ -555,7 +544,6 @@ class PromoAuto:
                 self.root.after(0, lambda: self.post_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.selected_post_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="normal"))
-                self.root.after(0, lambda: self.login_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.verify_login_btn.configure(state="normal"))
 
                 self.set_status("Microsoft Edge 실행됨 | 매번 새 로그인 프로필 사용")
@@ -607,17 +595,6 @@ class PromoAuto:
                             result = self.post_results[site_name]
                             summary.append(f"{idx}. {site_name}: {result.get('status', '미등록')} | {result.get('url') or BOARD_URLS[site_name]}")
                         self.root.after(0, lambda msg="\n".join(summary): messagebox.showinfo("5개 사이트 게시 결과", msg))
-                    elif isinstance(command, tuple) and command[0] == "open_login":
-                        _, name, url = command
-                        try:
-                            page.goto(url, wait_until="domcontentloaded", timeout=30000)
-                            page.wait_for_timeout(500)
-                            self.close_site_popups(page)
-                            auto_result = self.auto_login(page, name, url)
-                            self.set_status(f"{name}: {auto_result}")
-                            self.write_log(f"{name} | LOGIN_PAGE_OPENED | {url} | {auto_result}")
-                        except Exception as exc:
-                            self.set_status(f"{name} 로그인 페이지 열기 실패: {str(exc)[:160]}")
                     elif isinstance(command, tuple) and command[0] == "verify_login":
                         _, name, url = command
                         self.close_site_popups(page)
@@ -656,7 +633,6 @@ class PromoAuto:
                 self.root.after(0, lambda: self.selected_post_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.retry_failed_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="disabled"))
-                self.root.after(0, lambda: self.login_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.verify_login_btn.configure(state="disabled"))
                 self.set_status("브라우저 종료됨")
 
