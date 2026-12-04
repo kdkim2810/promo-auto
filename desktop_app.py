@@ -7,6 +7,7 @@ from tkinter import ttk, messagebox
 from pathlib import Path
 from datetime import datetime
 from playwright.sync_api import sync_playwright
+from updater import check_for_updates
 
 SITES = [
     ("프리베네", "https://freebene.com/"),
@@ -163,8 +164,8 @@ class PromoAuto:
                     if detail.startswith("접속 성공"):
                         successes += 1
 
-                # Leave the browser on Linfree so the user can complete its normal human check.
-                self.inspect_page(page, "린프리", "https://linfree.net/")
+                # Leave the browser on Linfree for the user's normal human verification.
+                page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
                 self.set_status(f"초기 검사 완료: {successes}/5 성공 | 브라우저에서 인증 후 재검사 가능")
                 self.write_log(f"초기 검사 완료: {successes}/5")
 
@@ -214,6 +215,8 @@ class PromoAuto:
 
 
 if __name__ == "__main__":
+    if check_for_updates():
+        raise SystemExit(0)
     root = tk.Tk()
     app = PromoAuto(root)
     root.mainloop()
