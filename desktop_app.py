@@ -584,9 +584,7 @@ class PromoAuto:
 
     def _kill_edge_process_tree(self):
         process = self.edge_process
-        if process is None:
-            return
-        if process.poll() is None:
+        if process is not None and process.poll() is None:
             try:
                 subprocess.run(
                     ["taskkill", "/PID", str(process.pid), "/T", "/F"],
@@ -602,6 +600,26 @@ class PromoAuto:
                     process.kill()
                 except Exception:
                     pass
+
+        # Edge can detach/re-parent renderer and utility processes, so taskkill
+        # /T alone may leave the visible window alive. Terminate only msedge.exe
+        # processes whose command line carries this app's isolated profile;
+        # other Edge windows/profiles remain untouched.
+        try:
+            profile = str(EDGE_PROFILE).replace("'", "''")
+            script = (
+                "$profile = '" + profile + "'; "
+                "Get-CimInstance Win32_Process -Filter \"Name = 'msedge.exe'\" | "
+                "Where-Object { $_.CommandLine -and $_.CommandLine.Contains($profile) } | "
+                "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+            )
+            subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                check=False, timeout=12
+            )
+        except Exception:
+            pass
         self.edge_process = None
 
     def stop_browser(self):
