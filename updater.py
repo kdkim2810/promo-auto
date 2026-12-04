@@ -327,10 +327,13 @@ def apply_update(job_path):
             "status": "failed", "failed_version": job["version"],
             "reason": str(error), "updated_at": time.time(),
         }
-        (directory / "update-state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        state_path = directory / "update-state.json"
+        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         if target.exists() and digest(target) == job["old_sha256"]:
             try:
-                start_process(target, env=child_env(directory))
+                restarted = start_process(target, env=child_env(directory))
+                state["restart_pid"] = restarted.pid
+                state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
             except Exception:
                 logging.exception("Could not restart previous Promo Auto version")
         return 1
