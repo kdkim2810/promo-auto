@@ -4,14 +4,37 @@ import os
 import subprocess
 import sys
 import time
-import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 APP_VERSION = "1.0.0"
 REPOSITORY = "kdkim2810/WowInvenSearch-releases"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=30"
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "PromoAuto"
 UPDATE_DIR = APP_DIR / "update"
+
+
+
+class SafeRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urlsplit(newurl)
+        host = parsed.hostname or ""
+        if parsed.scheme != "https" or not (
+            host == "github.com" or host.endswith(".githubusercontent.com")
+        ):
+            raise ValueError("허용되지 않은 업데이트 다운로드 주소입니다.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_url(url, timeout):
+    if urlsplit(url).scheme != "https":
+        raise ValueError("업데이트는 HTTPS만 허용합니다.")
+    request = Request(
+        url,
+        headers={"User-Agent": "PromoAuto-Updater", "Accept": "application/vnd.github+json"},
+    )
+    return build_opener(SafeRedirect()).open(request, timeout=timeout)
 
 
 def _version_tuple(value):
@@ -22,19 +45,14 @@ def _version_tuple(value):
 
 
 def _read_url(url, timeout=12):
-    request = urllib.request.Request(
-        url,
-        headers={"User-Agent": "PromoAuto-Updater", "Accept": "application/vnd.github+json"},
-    )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with _open_url(url, timeout) as response:
         return response.read()
 
 
 def _download_verified(url, expected_sha256, expected_size, destination):
     digest = hashlib.sha256()
     size = 0
-    request = urllib.request.Request(url, headers={"User-Agent": "PromoAuto-Updater"})
-    with urllib.request.urlopen(request, timeout=60) as response, open(destination, "wb") as output:
+    with _open_url(url, 60) as response, open(destination, "wb") as output:
         while True:
             chunk = response.read(1024 * 1024)
             if not chunk:
@@ -45,6 +63,10 @@ def _download_verified(url, expected_sha256, expected_size, destination):
     if size != int(expected_size) or digest.hexdigest().lower() != expected_sha256.lower():
         destination.unlink(missing_ok=True)
         raise ValueError("업데이트 파일 크기 또는 SHA-256 검증에 실패했습니다.")
+    with open(destination, "rb") as executable:
+        if executable.read(2) != b"MZ":
+            destination.unlink(missing_ok=True)
+            raise ValueError("다운로드 파일이 Windows 실행파일이 아닙니다.")
     return destination
 
 
