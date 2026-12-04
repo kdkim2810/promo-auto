@@ -751,6 +751,7 @@ class PromoAuto:
                 context = browser.contexts[0] if browser.contexts else browser.new_context()
                 page = context.pages[0] if context.pages else context.new_page()
                 page.on("dialog", self.handle_dialog)
+                context.on("page", lambda new_page: new_page.on("dialog", self.handle_dialog))
                 page.on("close", lambda: browser_closed.set())
                 context.on("close", lambda: browser_closed.set())
                 self.browser_ready = True
