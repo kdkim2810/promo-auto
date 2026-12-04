@@ -439,6 +439,7 @@ class PromoAuto:
     def stop_browser(self):
         if self.worker_running:
             self.close_browser_btn.configure(state="disabled")
+            self.stop_event.set()
             self.commands.put("close")
 
     def inspect_page(self, page, name, url):
@@ -760,7 +761,7 @@ class PromoAuto:
 
                 self.set_status("Microsoft Edge 실행됨 | 매번 새 로그인 프로필 사용")
                 self.write_log("Microsoft Edge 일반 프로세스 실행 후 CDP 연결 | 임시 프로필 | 매 실행 시 신규 로그인")
-                while not browser_closed.is_set():
+                while not browser_closed.is_set() and not self.stop_event.is_set():
                     try:
                         command = self.commands.get(timeout=0.5)
                     except queue.Empty:
@@ -777,7 +778,7 @@ class PromoAuto:
                         else:
                             targets = [n for n in command[1] if n in BOARD_URLS]
                         for name in targets:
-                            if browser_closed.is_set() or page.is_closed():
+                            if self.stop_event.is_set() or browser_closed.is_set() or page.is_closed():
                                 break
                             self.post_results[name] = {"status": "로그인 확인 중", "url": BOARD_URLS[name]}
                             self._save_results()
@@ -792,7 +793,8 @@ class PromoAuto:
                                 result_url = publish_one(
                                     page, name, BOARD_URLS[name], PROMO_TITLE, PROMO_BODY,
                                     self.image_path, self.captcha_checkpoint, self.write_log,
-                                    account_username=keyring.get_password("PromoAuto", f"{name}:username")
+                                    account_username=keyring.get_password("PromoAuto", f"{name}:username"),
+                                    cancel_event=self.stop_event
                                 )
                                 self.post_results[name] = {"status": "게시 성공", "url": result_url}
                             except Exception as exc:
@@ -859,8 +861,15 @@ class PromoAuto:
     def close_app(self):
         self.closing = True
         if self.worker_running:
+            self.stop_event.set()
             self.commands.put("close")
-            self.root.after(500, self.root.destroy)
+            self.root.after(200, self._finish_close)
+        else:
+            self.root.destroy()
+
+    def _finish_close(self):
+        if self.worker_running:
+            self.root.after(200, self._finish_close)
         else:
             self.root.destroy()
 
