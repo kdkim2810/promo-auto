@@ -100,16 +100,17 @@ def _find_write_page(page, board_url):
             page.goto(urljoin(page.url, href), wait_until="domcontentloaded", timeout=30000)
         else:
             try:
-                with page.expect_popup(timeout=1200) as popup_info:
+                with page.expect_popup(timeout=2500) as popup_info:
                     item.click(timeout=5000)
                 target = popup_info.value
-                try:
-                    target.wait_for_load_state("domcontentloaded", timeout=12000)
-                except Exception:
-                    pass
             except Exception:
-                item.click(timeout=5000)
+                # The click may already have navigated the current tab. Never
+                # click a second time: repeated clicks can submit or navigate twice.
                 target = page
+            try:
+                target.wait_for_load_state("domcontentloaded", timeout=12000)
+            except Exception:
+                pass
         try:
             target.wait_for_load_state("domcontentloaded", timeout=8000)
         except Exception:
