@@ -735,7 +735,10 @@ def _attach_image(page, image_path, site, log=None):
                             return False
                         try:
                             confirm.click(timeout=7000)
-                            confirm_page.wait_for_timeout(1200)
+                            try:
+                                confirm_page.wait_for_timeout(1200)
+                            except Exception:
+                                page.wait_for_timeout(1200)
                         except Exception as exc:
                             if log:
                                 log(f"{site}: 사진 업로더 확인 버튼 클릭 실패: {str(exc)[:140]}")
