@@ -73,7 +73,7 @@ class PromoAuto:
         self.retry_failed_btn.pack(side="left", padx=4)
         self.selected_post_btn = ttk.Button(buttons, text="선택 사이트 게시/재등록", command=self.post_selected, state="disabled")
         self.selected_post_btn.pack(side="left", padx=4)
-                self.verify_login_btn = ttk.Button(buttons, text="선택 사이트 로그인 상태 확인", command=self.verify_selected_login, state="disabled")
+        self.verify_login_btn = ttk.Button(buttons, text="선택 사이트 로그인 상태 확인", command=self.verify_selected_login, state="disabled")
         self.verify_login_btn.pack(side="left", padx=5)
         self.credentials_btn = ttk.Button(buttons, text="계정 설정", command=self.configure_credentials)
         self.credentials_btn.pack(side="left", padx=5)
