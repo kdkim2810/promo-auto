@@ -242,6 +242,13 @@ def prepare_update(target):
         return None
     raw = json.loads(open_url(asset["browser_download_url"], timeout=12).read().decode("utf-8"))
     manifest = validate_manifest(raw, version)
+    state_path = APP_DIR / "update-state.json"
+    try:
+        previous_state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previous_state = {}
+    if previous_state.get("failed_version") == version:
+        return None
 
     target = Path(target).resolve()
     if not target.is_file() or target.suffix.lower() != ".exe":
@@ -301,7 +308,7 @@ def apply_update(job_path):
         running = launch_and_wait(target, directory, staging, job["version"])
         try:
             (directory / "update-state.json").write_text(json.dumps({
-                "status": "updated", "version": job["version"],
+                "status": "updated", "version": job["version"], "failed_version": None,
                 "restart_pid": running.pid, "updated_at": time.time(),
             }), encoding="utf-8")
         except OSError:
