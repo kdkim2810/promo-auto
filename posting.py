@@ -1,6 +1,6 @@
 import re
 import time
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse, parse_qs
 from pathlib import Path
 
 BOARD_URLS = {
@@ -10,6 +10,8 @@ BOARD_URLS = {
     "투데이존": "https://todayzo.net/bbs/board.php?bo_table=etc",
     "오락실": "https://oraksil.cc/bbs/board.php?bo_table=etc",
 }
+
+LINFREE_ATTENDANCE_URL = "https://linfree.net/bbs/board.php?bo_table=attendance"
 
 PROMO_TITLE = "☀️거상 프리서버 ☀️현존 최신팩!☑️상도기원 서버☑️ 12월01일 신규 오픈!☀️"
 PROMO_BODY = """☀️거상 프리서버 ☀️현존 최신팩!☑️상도기원 서버☑️ 12월01일 신규 오픈!☀️
@@ -188,27 +190,63 @@ def _challenge_text_visible(page):
     return any(marker in text for marker in markers)
 
 
-def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=180):
+def _captcha_satisfied(page):
+    # Providers often leave their iframe in the DOM after passing. Prefer the
+    # response token over iframe presence so an automatic pass is not mistaken
+    # for a still-blocking challenge.
+    token_selectors = (
+        'textarea[name="g-recaptcha-response"]',
+        'textarea[name="h-captcha-response"]',
+        'input[name="cf-turnstile-response"]',
+        'textarea[name="cf-turnstile-response"]',
+        'input[name*="captcha-response"]',
+        'textarea[name*="captcha-response"]',
+    )
+    for frame in page.frames:
+        for selector in token_selectors:
+            try:
+                loc = frame.locator(selector)
+                for i in range(min(loc.count(), 4)):
+                    value = loc.nth(i).input_value(timeout=500)
+                    if value and value.strip():
+                        return True
+            except Exception:
+                continue
+    if not _challenge_text_visible(page):
+        return True
+    try:
+        body = (page.locator("body").inner_text(timeout=1500) or "").lower()
+        if any(x in body for x in ("인증 완료", "검증 완료", "확인되었습니다", "verification complete")):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240):
     if not _captcha_visible(page):
         return
     deadline = time.monotonic() + timeout_seconds
+    prompt_after = 70
+    prompted = False
     while time.monotonic() < deadline:
-        if not checkpoint(site, stage, page.url):
-            raise RuntimeError("사용자 인증 대기 중 작업이 취소되었습니다.")
-        # A CAPTCHA iframe may remain in the DOM after successful verification.
-        # Trust neither the dialog click nor iframe removal alone: allow provider
-        # callbacks/network activity to settle and ensure its blocking text clears.
-        page.wait_for_timeout(5000)
-        try:
-            page.wait_for_load_state("networkidle", timeout=8000)
-        except Exception:
-            pass
         if page.is_closed():
             raise RuntimeError("인증 대기 중 브라우저가 종료되었습니다.")
-        if not _challenge_text_visible(page):
+        try:
+            page.wait_for_timeout(2500)
+            page.wait_for_load_state("networkidle", timeout=2500)
+        except Exception:
+            pass
+        if _captcha_satisfied(page):
             return
-        page.wait_for_timeout(1000)
-    raise TimeoutError(f"{site}: 사람 인증이 {timeout_seconds}초 안에 완료된 것으로 확인되지 않았습니다.")
+        elapsed = timeout_seconds - max(0, deadline - time.monotonic())
+        # Give the site's automatic verification time to finish before asking
+        # the user to interact. Several of these boards pass after a delay alone.
+        if not prompted and elapsed >= prompt_after:
+            if not checkpoint(site, stage, page.url):
+                raise RuntimeError("사용자 인증 대기 중 작업이 취소되었습니다.")
+            prompted = True
+    raise TimeoutError(f"{site}: 자동/수동 인증이 {timeout_seconds}초 안에 완료된 것으로 확인되지 않았습니다.")
 
 
 def _submit_button(page):
@@ -351,14 +389,91 @@ def _attach_image(page, image_path, site):
     raise RuntimeError(f"{site}: 첨부파일 업로드를 확인하지 못했습니다. 이미지 없이 게시하지 않습니다.")
 
 
-def publish_one(page, site, board_url, title, body, image_path, checkpoint, log):
+def _linfree_attendance(page, username, log, wait_seconds=75):
+    if not username or not username.strip():
+        raise RuntimeError("린프리: 출석 확인에 필요한 계정 아이디가 저장되어 있지 않습니다. 계정 설정을 확인하세요.")
+    username = username.strip()
+    page.goto(LINFREE_ATTENDANCE_URL, wait_until="domcontentloaded", timeout=30000)
+    page.wait_for_timeout(1200)
+
+    def has_today_attendance():
+        links = page.locator('a[href*="/bbs/profile.php?mb_id="]')
+        for i in range(min(links.count(), 250)):
+            item = links.nth(i)
+            try:
+                href = item.get_attribute("href") or ""
+                query = parse_qs(urlparse(href).query)
+                member_id = (query.get("mb_id") or [""])[0]
+                if member_id.casefold() != username.casefold():
+                    continue
+                row = item.locator("xpath=ancestor::div[contains(@class,'attend_info_box')][1]")
+                text = (row.inner_text(timeout=1500) or "").replace("\\n", " ")
+                if "지급 완료" in text and re.search(r"100\\s*P", text, re.I):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    if has_today_attendance():
+        log("린프리: 오늘 출석 및 100P 지급 내역 확인됨")
+        return
+
+    button = page.locator("#btn_submit")
+    if not _visible(button) or not button.is_enabled():
+        raise RuntimeError("린프리: 출석부의 '출석' 버튼을 찾지 못했거나 비활성 상태입니다.")
+    try:
+        with page.expect_response(
+            lambda response: "write_update.php" in response.url and response.request.method == "POST",
+            timeout=25000
+        ) as response_info:
+            button.click(timeout=8000)
+        response = response_info.value
+        if response.status >= 400:
+            raise RuntimeError(f"린프리 출석 요청 HTTP 오류: {response.status}")
+    except Exception as exc:
+        if "HTTP 오류" in str(exc):
+            raise
+        # Some versions return a JavaScript alert/redirect without a normal
+        # Playwright response event; the account-specific attendance row below
+        # remains the source of truth.
+        log(f"린프리: 출석 응답 대기 후 페이지 상태 재확인 ({str(exc)[:100]})")
+
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=10000)
+    except Exception:
+        pass
+    page.wait_for_timeout(1800)
+    if not has_today_attendance():
+        page.goto(LINFREE_ATTENDANCE_URL, wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(1200)
+    if not has_today_attendance():
+        raise RuntimeError("린프리: 출석 버튼을 눌렀지만 계정의 오늘 출석 및 100P 지급 내역을 확인하지 못했습니다. 게시글 작성은 중단합니다.")
+
+    log(f"린프리: 오늘 출석 및 100P 지급 확인. 포인트 반영 대기 {wait_seconds}초 시작")
+    remaining = wait_seconds
+    while remaining > 0:
+        if page.is_closed():
+            raise RuntimeError("린프리: 출석 후 대기 중 브라우저가 종료되었습니다.")
+        interval = min(5, remaining)
+        page.wait_for_timeout(interval * 1000)
+        remaining -= interval
+    log("린프리: 출석 후 대기 완료. 게시글 작성 진행")
+
+
+def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None):
+    if site == "린프리":
+        _linfree_attendance(page, account_username, log, wait_seconds=75)
     if site == "오락실":
-        # Suppress unsolicited ad windows and common overlay ad layers on this run.
+        # Hide known ad overlays, but preserve same-origin popup windows because
+        # the editor's photo/file button may open its uploader in a popup.
         page.add_init_script("""() => {
             const originalOpen = window.open;
             window.open = function(url, name, features) {
-                const target = String(url || '').toLowerCase();
-                if (/ad|ads|popup|banner|click/.test(target)) return null;
+                try {
+                    const target = new URL(String(url || ''), location.href);
+                    const adLike = /(^|[\\/_.-])(ad|ads|advert|banner|click)([\\/_.-]|$)/i.test(target.href);
+                    if (target.origin !== location.origin && adLike) return null;
+                } catch (_) {}
                 return originalOpen.call(window, url, name, features);
             };
             const css = '[id*="ad_"],[class*="ad_popup"],[class*="ad-pop"],[id*="popup_ad"],[class*="popup-ad"],[class*="advertisement"]';
@@ -374,7 +489,21 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log)
             new MutationObserver(hideAds).observe(document.documentElement, {childList:true,subtree:true});
             hideAds();
         }""")
-        page.on("popup", lambda popup: popup.close())
+        def close_external_ad_popup(popup):
+            try:
+                popup.wait_for_load_state("domcontentloaded", timeout=2500)
+            except Exception:
+                pass
+            try:
+                from urllib.parse import urlparse
+                from urllib.parse import urlparse as _urlparse
+                origin = urlparse(page.url)
+                target = _urlparse(popup.url)
+                if target.scheme in ("http", "https") and target.netloc and target.netloc != origin.netloc:
+                    popup.close()
+            except Exception:
+                pass
+        page.on("popup", close_external_ad_popup)
     _find_write_page(page, board_url)
     if site == "UAMI7" and not _select_uami_category(page):
         raise RuntimeError("UAMI7: 분류에서 '기타'를 선택하지 못했습니다. 임의 분류로 게시하지 않습니다.")
