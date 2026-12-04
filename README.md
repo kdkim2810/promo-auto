@@ -23,9 +23,11 @@ The board's write form requires an authenticated session. Sign in through the op
 The app can read the current logged-in member's point balance from the Linfree homepage. The posting flow checks the balance against the 200P posting cost:
 - 200P or more: proceed directly to writing.
 - Below 200P: check today's attendance and claim the site's 100P attendance reward if not already claimed, then re-read the actual balance.
-- If the actual balance remains below 200P, stop without submitting a post. The app never fabricates points or assumes that attendance alone is enough.
+- A first login each day awards 100P, and attendance awards another 100P. A new account's one-time signup reward is 300P.
+- After attendance, wait the site's required 300 seconds before opening the write form. If attendance was completed outside the app and its exact time is unknown, the app conservatively starts the full wait.
+- If the actual balance remains below 200P, stop without submitting a post. Linfree says points are earned only through signup, first daily login, and attendance; they are not sold. The app never fabricates points or bypasses the site's point rules.
 
-Use **린프리 포인트 확인** to read the current balance independently. The attendance state is persisted per account and date to avoid duplicate attendance actions.
+Use **린프리 포인트 확인** to read the current balance independently. If the balance is 0P before today's first login, sign in first so the daily 100P can be credited; attendance can then provide the second 100P. The attendance state is persisted per account and date to avoid duplicate attendance actions.
 
 ## Controls
 
