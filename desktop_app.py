@@ -564,8 +564,11 @@ class PromoAuto:
 
 
 if __name__ == "__main__":
-    if check_for_updates():
+    smoke_test = "--smoke-test" in sys.argv
+    if not smoke_test and check_for_updates():
         raise SystemExit(0)
     root = tk.Tk()
     app = PromoAuto(root)
+    if smoke_test:
+        root.after(1500, root.destroy)
     root.mainloop()
