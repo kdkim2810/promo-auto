@@ -15,7 +15,9 @@ on:
     branches: [main]
     paths:
       - "desktop_app.py"
+      - "posting.py"
       - "updater.py"
+      - "tests/**"
       - "version.txt"
       - "requirements-desktop.txt"
       - ".github/workflows/build-desktop.yml"
@@ -58,6 +60,8 @@ jobs:
           pip install -r requirements-desktop.txt
       - name: Compile-check application modules
         run: python -m py_compile desktop_app.py updater.py posting.py
+      - name: Run updater regression tests
+        run: python -m unittest discover -s tests -v
       - name: Locate Microsoft runtime dependencies
         id: runtime
         shell: pwsh
