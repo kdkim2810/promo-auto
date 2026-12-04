@@ -249,7 +249,21 @@ class PromoAuto:
             page.wait_for_timeout(1000)
             password_field = page.locator('input[type="password"]:visible').first
             if password_field.count() == 0:
-                return "비밀번호 입력란 없음(이미 로그인했거나 별도 로그인 페이지)"
+                login_links = page.locator('a:visible, button:visible')
+                for i in range(min(login_links.count(), 40)):
+                    item = login_links.nth(i)
+                    label = ((item.inner_text() or "") + " " + (item.get_attribute("aria-label") or "")).strip().lower()
+                    href = (item.get_attribute("href") or "").lower()
+                    if any(word in label for word in ("로그인", "login", "sign in")) or "login" in href:
+                        try:
+                            item.click(timeout=1500)
+                            page.wait_for_timeout(1800)
+                            break
+                        except Exception:
+                            continue
+                password_field = page.locator('input[type="password"]:visible').first
+            if password_field.count() == 0:
+                return "로그인 화면 자동 탐색 실패(사이트별 로그인 링크 확인 필요)"
             candidates = page.locator('input:visible:not([type="password"]):not([type="hidden"]):not([type="submit"])')
             user_field = None
             for i in range(min(candidates.count(), 12)):
@@ -347,7 +361,7 @@ class PromoAuto:
                 for name, url in SITES:
                     detail = self.inspect_page(page, name, url)
                     self.close_site_popups(page)
-                    if detail.startswith("접속 성공")
+                    if detail.startswith("접속 성공"):
                         successes += 1
 
                 # Leave the browser on Linfree for the user's normal human verification.
