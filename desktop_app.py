@@ -3,6 +3,7 @@ import sys
 import json
 import queue
 import threading
+import time
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from pathlib import Path
@@ -45,7 +46,7 @@ class PromoAuto:
         self.status = tk.StringVar(value="대기 중")
         ttk.Label(root, textvariable=self.status).pack()
 
-        self.tree = ttk.Treeview(root, columns=("state", "detail"), show="headings", height=8)
+        self.tree = ttk.Treeview(root, columns=("state", "detail"), show="headings", height=8, selectmode="extended")
         self.tree.heading("state", text="사이트")
         self.tree.heading("detail", text="게시 결과 / URL")
         self.tree.column("state", width=150, anchor="center")
@@ -65,6 +66,8 @@ class PromoAuto:
         self.post_btn.pack(side="left", padx=4)
         self.retry_failed_btn = ttk.Button(buttons, text="실패 사이트만 재등록", command=self.retry_failed, state="disabled")
         self.retry_failed_btn.pack(side="left", padx=4)
+        self.selected_post_btn = ttk.Button(buttons, text="선택 사이트 게시/재등록", command=self.post_selected, state="disabled")
+        self.selected_post_btn.pack(side="left", padx=4)
         self.login_btn = ttk.Button(buttons, text="선택 사이트 로그인", command=self.open_selected_login, state="disabled")
         self.login_btn.pack(side="left", padx=5)
         self.verify_login_btn = ttk.Button(buttons, text="로그인 상태 확인", command=self.verify_selected_login, state="disabled")
@@ -145,6 +148,23 @@ class PromoAuto:
             self.commands.put("retry_failed")
             self.set_status("실패 사이트만 재등록 준비 중...")
 
+    def post_selected(self):
+        if not self.browser_ready:
+            messagebox.showinfo("브라우저 필요", "먼저 브라우저를 여세요.")
+            return
+        names = list(self.tree.selection())
+        if not names:
+            messagebox.showinfo("사이트 선택", "Ctrl 또는 Shift를 이용해 게시할 사이트를 선택하세요.")
+            return
+        existing = [n for n in names if self.post_results[n].get("status") == "게시 성공"]
+        if existing and not messagebox.askyesno(
+            "중복 게시 확인",
+            "이미 게시 성공한 사이트가 포함되어 있습니다.\n선택 사이트에 동일한 글을 다시 등록할까요?\n\n" + ", ".join(existing)
+        ):
+            return
+        self.commands.put(("post_selected", names))
+        self.set_status("선택한 사이트 게시 준비 중...")
+
     def captcha_checkpoint(self, site, stage, url):
         event = threading.Event()
         answer = {"ok": False}
@@ -157,6 +177,42 @@ class PromoAuto:
         self.root.after(0, ask)
         event.wait()
         return answer["ok"]
+
+    def uami_greeting_checkpoint(self, page):
+        # UAMI requires three separate greetings in its homepage chat before posting.
+        marker = "채창에 인사합시다"
+        try:
+            body = page.locator("body").inner_text(timeout=5000)
+        except Exception:
+            body = ""
+        if marker not in body:
+            return
+        event = threading.Event()
+        answer = {"ok": False}
+        def ask():
+            answer["ok"] = messagebox.askokcancel(
+                "UAMI7 사전 조건",
+                "UAMI7 메인 화면의 채팅창에서 서로 다른 인사 메시지를 3회 직접 보내세요.\n"
+                "전송이 끝나면 확인을 누르세요. 자동으로 채팅 메시지를 보내지는 않습니다."
+            )
+            event.set()
+        self.root.after(0, ask)
+        event.wait()
+        if not answer["ok"]:
+            raise RuntimeError("UAMI7 채팅 인사 단계가 취소되었습니다.")
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            if page.is_closed():
+                raise RuntimeError("UAMI7 인사 확인 중 브라우저가 종료되었습니다.")
+            try:
+                body = page.locator("body").inner_text(timeout=3000)
+            except Exception:
+                body = ""
+            if marker not in body:
+                self.write_log("UAMI7: 메인 화면 채팅 인사 조건 해제 확인")
+                return
+            page.wait_for_timeout(1000)
+        raise TimeoutError("UAMI7 채팅 인사 3회 조건이 해제되지 않았습니다. 게시를 진행하지 않습니다.")
 
     def login_checkpoint(self, site, url):
         event = threading.Event()
@@ -452,6 +508,7 @@ class PromoAuto:
 
     def browser_worker(self):
         context = None
+        browser_closed = threading.Event()
         try:
             with sync_playwright() as p:
                 edge_candidates = [
@@ -466,38 +523,42 @@ class PromoAuto:
                 if executable is None:
                     raise RuntimeError("Microsoft Edge 또는 Google Chrome을 찾을 수 없습니다.")
 
+                # Visible, installed Edge/Chrome window with a persistent, user-controlled profile.
                 context = p.chromium.launch_persistent_context(
                     str(PROFILE), executable_path=str(executable), headless=False,
-                    viewport={"width": 1365, "height": 900}, locale="ko-KR",
-                    args=["--start-maximized"]
+                    viewport=None, locale="ko-KR", args=["--start-maximized"]
                 )
                 page = context.pages[0] if context.pages else context.new_page()
                 page.on("dialog", lambda dialog: dialog.accept() if dialog.type == "alert" else dialog.dismiss())
+                page.on("close", lambda: browser_closed.set())
+                context.on("close", lambda: browser_closed.set())
                 self.browser_ready = True
                 self.root.after(0, lambda: self.post_btn.configure(state="normal"))
+                self.root.after(0, lambda: self.selected_post_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.login_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.verify_login_btn.configure(state="normal"))
 
-                self.set_status("브라우저 실행됨 | 자동 전체 접속테스트는 생략합니다.")
-                self.write_log("브라우저 실행됨 | 초기 전체 접속테스트 생략")
-
-                while True:
+                self.set_status("Edge/Chrome 브라우저 실행됨 | 저장된 브라우저 프로필 사용")
+                self.write_log("브라우저 실행됨 | 자동 전체 접속테스트 생략 | persistent profile")
+                while not browser_closed.is_set():
                     try:
-                        command = self.commands.get(timeout=1)
+                        command = self.commands.get(timeout=0.5)
                     except queue.Empty:
-                        if page.is_closed():
-                            break
+                        if page.is_closed() or not context.pages:
+                            browser_closed.set()
                         continue
-                    if page.is_closed():
+                    if browser_closed.is_set() or page.is_closed():
                         break
-                    if command in ("post_all", "retry_failed"):
+                    if command in ("post_all", "retry_failed") or (isinstance(command, tuple) and command[0] == "post_selected"):
                         if command == "post_all":
                             targets = [n for n, _ in SITES if self.post_results[n].get("status") == "미등록" or str(self.post_results[n].get("status", "")).startswith("실패")]
+                        elif command == "retry_failed":
+                            targets = [n for n, _ in SITES if str(self.post_results[n].get("status", "")).startswith("실패")]
                         else:
-                            targets = [n for n, _ in SITES if self.post_results[n].get("status", "").startswith("실패")]
+                            targets = [n for n in command[1] if n in BOARD_URLS]
                         for name in targets:
-                            if page.is_closed():
+                            if browser_closed.is_set() or page.is_closed():
                                 break
                             self.post_results[name] = {"status": "로그인 확인 중", "url": BOARD_URLS[name]}
                             self._save_results()
@@ -505,10 +566,14 @@ class PromoAuto:
                                 home_url = next(url for site_name, url in SITES if site_name == name)
                                 if not self.ensure_site_login(page, name, home_url):
                                     raise RuntimeError("로그인 확인 실패 또는 사용자 로그인 취소")
+                                if name == "UAMI7":
+                                    self.uami_greeting_checkpoint(page)
                                 self.post_results[name] = {"status": "등록 진행 중", "url": ""}
                                 self._save_results()
-                                result_url = publish_one(page, name, BOARD_URLS[name], PROMO_TITLE, PROMO_BODY,
-                                    self.image_path, self.captcha_checkpoint, self.write_log)
+                                result_url = publish_one(
+                                    page, name, BOARD_URLS[name], PROMO_TITLE, PROMO_BODY,
+                                    self.image_path, self.captcha_checkpoint, self.write_log
+                                )
                                 self.post_results[name] = {"status": "게시 성공", "url": result_url}
                             except Exception as exc:
                                 if "등록 여부를 확인하지 못했습니다" in str(exc):
@@ -517,7 +582,7 @@ class PromoAuto:
                                     self.post_results[name] = {"status": f"실패: {str(exc)[:130]}", "url": BOARD_URLS[name]}
                                 self.write_log(f"{name} 게시 처리 결과: {exc}")
                             self._save_results()
-                        self.set_status("게시 작업 종료 | 5개 사이트별 URL/실패 상태를 확인하세요.")
+                        self.set_status("게시 작업 종료 | 사이트별 URL/실패 상태를 확인하세요.")
                         summary = []
                         for idx, (site_name, _) in enumerate(SITES, 1):
                             result = self.post_results[site_name]
@@ -541,15 +606,16 @@ class PromoAuto:
                     elif command == "close":
                         break
 
-                context.close()
-                context = None
+                if context and not browser_closed.is_set():
+                    context.close()
+                    context = None
         except Exception as e:
             error_text = str(e)
             self.set_status(f"실행 오류: {error_text}")
             self.write_log(f"ERROR | {error_text}")
             self.root.after(0, lambda msg=error_text: messagebox.showerror("실행 오류", msg))
         finally:
-            if context:
+            if context and not browser_closed.is_set():
                 try:
                     context.close()
                 except Exception:
@@ -559,6 +625,7 @@ class PromoAuto:
             if not self.closing:
                 self.root.after(0, lambda: self.run_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.post_btn.configure(state="disabled"))
+                self.root.after(0, lambda: self.selected_post_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.retry_failed_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.login_btn.configure(state="disabled"))
