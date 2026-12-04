@@ -44,7 +44,23 @@ class FakeClipboardRoot:
         pass
 
 
+class LoginControlPage:
+    def __init__(self, controls):
+        self.controls = controls
+
+    def evaluate(self, script):
+        return self.controls
+
+
 class DesktopBehaviorTests(unittest.TestCase):
+    def test_chat_message_text_does_not_prove_login(self):
+        controls = {"logout": False, "login": True}
+        self.assertEqual(PromoAuto._login_controls(LoginControlPage(controls)), controls)
+
+    def test_actual_logout_control_proves_login(self):
+        controls = {"logout": True, "login": False}
+        self.assertEqual(PromoAuto._login_controls(LoginControlPage(controls)), controls)
+
     def test_cloudflare_interstitial_is_detected_before_login_attempt(self):
         page = FakePage("Making sure you're not a bot!", "Checking your browser")
         self.assertTrue(PromoAuto._is_access_challenge(page))
