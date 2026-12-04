@@ -579,7 +579,7 @@ def _select_uami_category(page):
 
 
 def _find_image_confirm(context):
-    """Locate uploader confirmation by control semantics, not a hard-coded asset URL."""
+    """Find the confirmation action inside the active CHEditor photo dialog only."""
     for target_page in list(context.pages):
         try:
             if target_page.is_closed():
@@ -587,87 +587,62 @@ def _find_image_confirm(context):
         except Exception:
             continue
         for frame in list(target_page.frames):
-            # Text-labelled buttons first.
+            try:
+                body_text = re.sub(r"\\s+", " ", frame.locator("body").inner_text(timeout=500) or "")
+            except Exception:
+                continue
+            if "내 PC 사진 넣기" not in body_text and not ("사진 추가" in body_text and "최대" in body_text):
+                continue
             for selector in ('button', 'input[type="button"]', 'input[type="submit"]', '[role="button"]', 'a', '[onclick]'):
                 try:
                     controls = frame.locator(selector)
-                    for index in range(min(controls.count(), 400)):
-                        candidate = controls.nth(index)
-                        if not _visible(candidate):
+                    for index in range(min(controls.count(), 250)):
+                        item = controls.nth(index)
+                        if not _visible(item) or not item.is_enabled():
                             continue
-                        try:
-                            if not candidate.is_enabled():
-                                continue
-                        except Exception:
-                            pass
-                        try:
-                            label = " ".join(filter(None, [
-                                candidate.inner_text(timeout=250),
-                                candidate.get_attribute("value"),
-                                candidate.get_attribute("aria-label"),
-                                candidate.get_attribute("title"),
-                                candidate.get_attribute("alt")
-                            ]))
-                            label = re.sub(r"\s+", "", label).casefold()
-                        except Exception:
-                            label = ""
-                        if label == "확인":
-                            return target_page, candidate
-                        try:
-                            parent = candidate.locator("xpath=ancestor-or-self::*[self::button or self::a or @role='button' or @onclick][1]")
-                            if parent.count() and _visible(parent) and parent.is_enabled():
-                                parent_label = re.sub(r"\s+", "", parent.inner_text(timeout=250) or "").casefold()
-                                if parent_label == "확인":
-                                    return target_page, parent
-                        except Exception:
-                            pass
+                        label = " ".join(filter(None, [item.inner_text(timeout=200), item.get_attribute("value"), item.get_attribute("aria-label"), item.get_attribute("title"), item.get_attribute("alt")]))
+                        if re.sub(r"\\s+", "", label).casefold() == "확인":
+                            return target_page, item
                 except Exception:
                     continue
-
-            # Legacy CHEditor renders confirmation as an image control with no
-            # text. Scope it to the visible photo dialog and choose the bottom
-            # action row's left-most image (confirmation precedes cancel).
+            # CHEditor5 legacy action images: scope to dialog footer and never
+            # inspect arbitrary thumbnails or use an image's ordinal position.
             try:
-                body_text = target_page.locator("body").inner_text(timeout=500) or ""
-            except Exception:
-                body_text = ""
-            if "내 PC 사진 넣기" not in body_text and not ("사진 추가" in body_text and "최대" in body_text):
-                continue
-            try:
-                images = frame.locator("img")
+                images = frame.locator("img.button")
                 candidates = []
-                for index in range(min(images.count(), 300)):
-                    candidate = images.nth(index)
-                    if not _visible(candidate):
+                for index in range(min(images.count(), 80)):
+                    item = images.nth(index)
+                    if not _visible(item):
                         continue
-                    try:
-                        if not candidate.is_enabled():
-                            continue
-                    except Exception:
-                        pass
-                    try:
-                        position = candidate.evaluate("""el => {
-                            const r = el.getBoundingClientRect();
-                            let node = el, interactive = false;
-                            for (let depth = 0; node && depth < 4; depth++, node = node.parentElement) {
-                                if (node.matches('a,button,[role="button"],[onclick]') ||
-                                    getComputedStyle(node).cursor === 'pointer') {
-                                    interactive = true; break;
-                                }
-                            }
-                            return {top:r.top, left:r.left, bottom:r.bottom, interactive};
-                        }""")
-                        if not position.get("interactive"):
-                            continue
-                        candidates.append((float(position["bottom"]), float(position["left"]), candidate))
-                    except Exception:
+                    info = item.evaluate("""el => {
+                      const r=el.getBoundingClientRect();
+                      const nodes=[...document.querySelectorAll('body *')].filter(n=>{
+                        const t=(n.innerText||'').replace(/\\s+/g,' ');
+                        const b=n.getBoundingClientRect();
+                        return t.includes('내 PC 사진 넣기') && b.width>500 && b.height>250 &&
+                               b.width<innerWidth && b.height<innerHeight;
+                      });
+                      const dialog=nodes.sort((a,b)=>a.getBoundingClientRect().width*a.getBoundingClientRect().height-
+                        b.getBoundingClientRect().width*b.getBoundingClientRect().height)[0];
+                      if(!dialog||!dialog.contains(el)) return null;
+                      const d=dialog.getBoundingClientRect();
+                      let p=el.parentElement, clickable=false;
+                      for(let i=0;p&&i<3;i++,p=p.parentElement){
+                        if(p.matches('a,button,[onclick],[role="button"]')||getComputedStyle(p).cursor==='pointer'){clickable=true;break;}
+                      }
+                      return {left:r.left,top:r.top,bottom:r.bottom,dialogTop:d.top,dialogBottom:d.bottom,clickable};
+                    }""")
+                    if not info or not info.get("clickable"):
                         continue
+                    if info["bottom"] < info["dialogBottom"]-65 or info["top"] < info["dialogTop"]+180:
+                        continue
+                    candidates.append((info["left"],item))
                 if candidates:
-                    candidates.sort(key=lambda item: (-item[0], item[1]))
-                    return target_page, candidates[0][2]
+                    candidates.sort(key=lambda x:x[0])
+                    return target_page,candidates[0][1]
             except Exception:
-                pass
-    return None, None
+                continue
+    return None,None
 
 def _attach_image(page, image_path, site, log=None):
     def report(reason):
@@ -968,10 +943,12 @@ def _linfree_current_points(page):
         return None
     normalized = re.sub(r"\s+", " ", body)
     patterns = (
-        r"MP\s*\(\s*Member\s*Point\s*\)\s*[:：]?\s*([0-9][0-9,]*)",
-        r"Member\s*Point\s*[:：]?\s*([0-9][0-9,]*)",
-        r"회원\s*포인트\s*[:：]?\s*([0-9][0-9,]*)\s*P?",
+        r"MP\\s*\\(\\s*Member\\s*Point\\s*\\)\\s*[:：]?\\s*([0-9][0-9,]*)",
+        r"Member\\s*Point\\s*[:：]?\\s*([0-9][0-9,]*)",
+        r"회원\\s*포인트\\s*[:：]?\\s*([0-9][0-9,]*)\\s*P?",
+        r"포인트\\s*([0-9][0-9,]*)\\s*(?:P)?",
     )
+
     for pattern in patterns:
         match = re.search(pattern, normalized, re.I)
         if match:
@@ -1167,6 +1144,19 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
                 page, account_username, log, wait_seconds=60, settle_buffer_seconds=5,
                 cancel_event=cancel_event, state_path=attendance_state_path
             )
+            # Attendance is not proof that the post fee is covered. Re-read the
+            # real account balance on the homepage after attendance settlement.
+            page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_timeout(500)
+            settled_points = _linfree_current_points(page)
+            if settled_points is None:
+                raise RuntimeError("린프리: 출석 후 실제 포인트 잔액을 읽지 못했습니다. 게시를 중단합니다.")
+            log(f"린프리: 출석 후 실제 MP 잔액 {settled_points}P 재확인")
+            if settled_points < 200:
+                raise RuntimeError(
+                    f"린프리 포인트 부족: 출석 후 현재 {settled_points}P, 글쓰기 필요 200P. "
+                    f"추가 {200 - settled_points}P가 필요합니다. 포인트 충전 전에는 게시하지 않습니다."
+                )
     if site == "오락실":
         # Hide known ad overlays, but preserve same-origin popup windows because
         # the editor's photo/file button may open its uploader in a popup.
