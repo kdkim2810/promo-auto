@@ -287,6 +287,9 @@ class ImageConfirmDiscoveryTests(unittest.TestCase):
     class Control:
         def __init__(self, label):
             self.label = label
+            self.first = self
+        def count(self):
+            return 1
         def is_visible(self):
             return True
         def is_enabled(self):
