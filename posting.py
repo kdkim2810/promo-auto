@@ -943,10 +943,10 @@ def _linfree_current_points(page):
         return None
     normalized = re.sub(r"\s+", " ", body)
     patterns = (
-        r"MP\\s*\\(\\s*Member\\s*Point\\s*\\)\\s*[:：]?\\s*([0-9][0-9,]*)",
-        r"Member\\s*Point\\s*[:：]?\\s*([0-9][0-9,]*)",
-        r"회원\\s*포인트\\s*[:：]?\\s*([0-9][0-9,]*)\\s*P?",
-        r"포인트\\s*([0-9][0-9,]*)\\s*(?:P)?",
+        r"MP\s*\(\s*Member\s*Point\s*\)\s*[:：]?\s*([0-9][0-9,]*)",
+        r"Member\s*Point\s*[:：]?\s*([0-9][0-9,]*)",
+        r"회원\s*포인트\s*[:：]?\s*([0-9][0-9,]*)\s*P?",
+        r"포인트\s*([0-9][0-9,]*)\s*(?:P)?",
     )
 
     for pattern in patterns:
