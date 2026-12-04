@@ -188,6 +188,27 @@ class LinfreeAttendanceTests(unittest.TestCase):
             self.assertTrue(state["settled"])
             self.assertTrue(any("재실행 대기 생략" in item for item in logs))
 
+
+    def test_legacy_attendance_state_is_not_trusted(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            state_path = Path(folder) / "linfree-attendance-state.json"
+            state_path.write_text(json.dumps({
+                "schema": 1, "username": "testuser",
+                "date": datetime.now().strftime("%Y-%m-%d"),
+                "confirmed_at": 1, "settled": True
+            }), encoding="utf-8")
+            page = FakePage(attended=False)
+            posting._linfree_attendance(
+                page, "testuser", lambda message: None,
+                wait_seconds=0, settle_buffer_seconds=0, state_path=state_path
+            )
+            self.assertEqual(page.clicked, 1)
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["schema"], 2)
+
     def test_does_not_post_if_attendance_credit_cannot_be_verified(self):
         page = FakePage(attended=False, mark_attended=False)
         with self.assertRaisesRegex(RuntimeError, "100P 지급 내역을 확인하지 못했습니다"):
