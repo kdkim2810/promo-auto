@@ -28,7 +28,6 @@ SITES = [
 LOGIN_URLS = {
     "프리베네": "https://freebene.com/bbs/login.php",
     "프리월드": "https://free-world.xyz/index.php?act=dispMemberLoginForm",
-    "프리월드": "https://free-world.xyz/index.php?act=dispMemberLoginForm",
     "린프리": "https://linfree.net/bbs/login.php",
     "투데이존": "https://todayzo.net/bbs/login.php",
     "오락실": "https://oraksil.cc/bbs/login.php",
@@ -108,7 +107,9 @@ class PromoAuto:
         self.retry_failed_btn.pack(side="left", padx=4)
         self.selected_post_btn = ttk.Button(buttons, text="선택 사이트 게시/재등록", command=self.post_selected, state="disabled")
         self.selected_post_btn.pack(side="left", padx=4)
-        self.reset_state_btn = ttk.Button(buttons, text="게시 상태 초기화", command=self.reset_post_states)
+        self.linfree_points_btn = ttk.Button(buttons, text="린프리 포인트 확인", command=self.check_linfree_points, state="disabled")
+        self.linfree_points_btn.pack(side="left", padx=5)
+        self.reset_state_btn = ttk.Button(buttons, text="현재 상태값 초기화", command=self.reset_post_states)
         self.reset_state_btn.pack(side="left", padx=5)
         self.credentials_btn = ttk.Button(buttons, text="계정 설정", command=self.configure_credentials)
         self.credentials_btn.pack(side="left", padx=5)
@@ -898,10 +899,11 @@ class PromoAuto:
                 self.root.after(0, lambda: self.post_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.selected_post_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="normal"))
+                self.root.after(0, lambda: self.linfree_points_btn.configure(state="normal"))
 
-                self.set_status("Edge InPrivate 실행됨 | 확장 비활성화 | 신규 로그인")
+                self.set_status("Edge InPrivate 실행됨 | 사이트별 로그인 후 게시 시작")
                 self.edge_process = edge_process
-                self.write_log("Microsoft Edge InPrivate + 확장 비활성화 | 격리 임시 프로필 | 매 실행 시 신규 로그인")
+                self.write_log("Microsoft Edge InPrivate + 확장 비활성화 | 격리 임시 프로필 | 로그인 사전검사 없이 게시 시도")
                 while not browser_closed.is_set() and not self.stop_event.is_set():
                     try:
                         command = self.commands.get(timeout=0.5)
@@ -921,12 +923,17 @@ class PromoAuto:
                         for name in targets:
                             if self.stop_event.is_set() or browser_closed.is_set() or page.is_closed():
                                 break
-                            self.post_results[name] = {"status": "로그인 확인 중", "url": BOARD_URLS[name]}
+                            self.post_results[name] = {"status": "접속 중", "url": BOARD_URLS[name]}
                             self._save_results()
                             try:
                                 home_url = next(url for site_name, url in SITES if site_name == name)
-                                if not self.ensure_site_login(page, name, home_url):
-                                    raise RuntimeError("로그인 확인 실패 또는 사용자 로그인 취소")
+                                # No separate login-state preflight: open the target site
+                                # and let the actual write form/server response decide.
+                                page.goto(home_url, wait_until="domcontentloaded", timeout=45000)
+                                if not self.wait_for_site_ready(page, name):
+                                    raise RuntimeError("사이트 보안 확인이 완료되지 않았습니다.")
+                                page.wait_for_timeout(500)
+                                self.close_site_popups(page)
                                 self.post_results[name] = {"status": "등록 진행 중", "url": ""}
                                 self._save_results()
                                 def site_progress(message, site_name=name):
@@ -961,6 +968,23 @@ class PromoAuto:
                             result = self.post_results[site_name]
                             summary.append(f"{idx}. {site_name}: {result.get('status', '미등록')} | {result.get('url') or BOARD_URLS[site_name]}")
                         self.root.after(0, lambda msg="\n".join(summary): messagebox.showinfo("5개 사이트 게시 결과", msg))
+                    elif command == "check_linfree_points":
+                        try:
+                            page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
+                            self.close_site_popups(page)
+                            page.wait_for_timeout(900)
+                            points = _linfree_current_points(page)
+                            if points is None:
+                                detail = "린프리 포인트 영역 판독 실패 | 로그인 후 다시 확인"
+                            else:
+                                detail = f"현재 {points:,}P / 게시 필요 200P / 부족 {max(0, 200-points):,}P"
+                            self.set_status("린프리 포인트: " + detail)
+                            self.set_row("린프리", detail)
+                            self.write_log("LINFREE_POINT_CHECK | " + detail)
+                        except Exception as exc:
+                            detail = f"포인트 확인 실패: {str(exc)[:140]}"
+                            self.set_status("린프리 " + detail)
+                            self.write_log("LINFREE_POINT_CHECK_ERROR | " + detail)
                     elif command == "close":
                         break
 
@@ -996,6 +1020,7 @@ class PromoAuto:
                 self.root.after(0, lambda: self.selected_post_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.retry_failed_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="disabled"))
+                self.root.after(0, lambda: self.linfree_points_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.linfree_points_btn.configure(state="disabled"))
                 self.set_status("브라우저 종료됨")
 
