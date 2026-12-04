@@ -706,7 +706,7 @@ def _attach_image(page, image_path, site, log=None):
                                     candidate = buttons.nth(button_index)
                                     if not _visible(candidate) or not candidate.is_enabled():
                                         continue
-                                    label = re.sub(r"\\s+", " ", (candidate.inner_text(timeout=500) or "")).strip()
+                                    label = re.sub(r"\s+", " ", (candidate.inner_text(timeout=500) or "")).strip()
                                     if label == "확인":
                                         confirm = candidate
                                         break
