@@ -589,7 +589,7 @@ def _uploader_dialog_visible(context):
             continue
         for frame in list(target_page.frames):
             try:
-                body = re.sub(r"\\s+", " ", frame.locator("body").inner_text(timeout=500) or "")
+                body = re.sub(r"\s+", " ", frame.locator("body").inner_text(timeout=500) or "")
             except Exception:
                 continue
             if "내 PC 사진 넣기" in body or (
