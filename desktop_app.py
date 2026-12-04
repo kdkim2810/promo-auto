@@ -675,6 +675,29 @@ class PromoAuto:
         except Exception:
             pass
 
+    @staticmethod
+    def _login_controls(page):
+        return page.evaluate("""() => {
+            const visible = el => {
+                const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+                return r.width > 0 && r.height > 0 && s.display !== 'none' &&
+                    s.visibility !== 'hidden' && Number(s.opacity || 1) > 0;
+            };
+            const controls = Array.from(document.querySelectorAll('a,button,[role="link"]')).filter(visible);
+            const logout = controls.some(el => {
+                const text = (el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase();
+                const href = (el.getAttribute('href') || '').toLowerCase();
+                const inSiteNav = !!el.closest('header,nav,#hd,.gnb,.top_menu,.user_menu');
+                return /logout|mb_logout/.test(href) ||
+                    (inSiteNav && /^(로그아웃|로그아웃하기|logout|sign out)$/.test(text));
+            });
+            const password = Array.from(document.querySelectorAll('input[type="password"]')).some(visible);
+            const loginButton = controls.some(el =>
+                /^(로그인|login|sign in)$/.test((el.innerText || el.value || '').trim().toLowerCase())
+            );
+            return {logout, login: password || loginButton};
+        }""")
+
     def auto_login(self, page, name, home_url):
         username = keyring.get_password("PromoAuto", f"{name}:username")
         password = keyring.get_password("PromoAuto", f"{name}:password")
@@ -782,15 +805,15 @@ class PromoAuto:
             page.goto(home_url, wait_until="domcontentloaded", timeout=30000)
             page.wait_for_timeout(900)
             self.close_site_popups(page)
-            body = page.locator("body").inner_text(timeout=5000).lower()
-            if any(x in body for x in ("로그아웃", "logout", "sign out")):
+            controls = self._login_controls(page)
+            if controls.get("logout"):
                 return "자동 로그인 성공 확인"
             if any(x in body for x in (
                 "아이디 또는 비밀번호", "비밀번호가", "로그인 정보가",
                 "invalid password", "incorrect password"
             )):
                 return "로그인 제출됨: 사이트에서 계정정보 거부"
-            if page.locator('input[type="password"]:visible').count():
+            if controls.get("login"):
                 return "로그인 제출됨: 로그인 화면 유지(오류/추가인증 확인 필요)"
             return "로그인 제출 완료(홈페이지 로그인 상태 판별 불가)"
         except Exception as exc:
@@ -800,14 +823,10 @@ class PromoAuto:
         try:
             page.wait_for_timeout(1000)
             title = page.title().strip()[:100]
-            body = page.locator("body").inner_text(timeout=5000)[:10000].lower()
-            logout_markers = ["로그아웃", "로그아웃하기", "logout", "sign out"]
-            login_markers = ["로그인", "login", "sign in", "회원가입"]
-            logged_in = any(marker in body for marker in logout_markers)
-            logged_out = any(marker in body for marker in login_markers)
-            if logged_in:
+            controls = self._login_controls(page)
+            if controls.get("logout"):
                 result = "로그인 확인됨"
-            elif logged_out:
+            elif controls.get("login"):
                 result = "로그아웃 상태(로그인 필요)"
             else:
                 result = "판별 불가(페이지 표시 확인 필요)"
