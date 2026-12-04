@@ -184,6 +184,9 @@ class PromoAuto:
         if state == "로그인 확인됨":
             return True
         login_url = LOGIN_URLS.get(name, home_url)
+        page.goto(login_url, wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(500)
+        self.close_site_popups(page)
         if not self.login_checkpoint(name, login_url):
             self.set_status(f"{name}: 로그인 취소/실패 - 다음 사이트로 이동")
             return False
@@ -535,13 +538,7 @@ class PromoAuto:
                         _, name, url = command
                         self.close_site_popups(page)
                         self.inspect_login_state(page, name, url)
-                    elif command == "retry_linfree":
-                        detail = self.inspect_page(page, "린프리", "https://linfree.net/")
-                        if detail.startswith("접속 성공"):
-                            self.set_status("린프리 재검사 성공")
-                        else:
-                            self.set_status(f"린프리 재검사 결과: {detail}")
-                            elif command == "close":
+                    elif command == "close":
                         break
 
                 context.close()
