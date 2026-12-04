@@ -425,11 +425,11 @@ def _captcha_satisfied(page):
     return not _captcha_visible(page)
 
 
-def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240, force_manual=False, cancel_event=None):
+def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240, force_manual=False, cancel_event=None, prompt_after_seconds=20):
     if not _captcha_visible(page):
         return
     deadline = time.monotonic() + timeout_seconds
-    prompt_after = 20
+    prompt_after = max(0, prompt_after_seconds)
     prompted = False
     while time.monotonic() < deadline:
         if cancel_event is not None and cancel_event.is_set():
@@ -578,7 +578,7 @@ def _select_uami_category(page):
 
 
 def _find_image_confirm(context):
-    """Find the exact visible confirmation control across every uploader page/frame."""
+    """Find the uploader's exact 확인 action in every live page and frame."""
     for target_page in list(context.pages):
         try:
             if target_page.is_closed():
@@ -586,19 +586,58 @@ def _find_image_confirm(context):
         except Exception:
             continue
         for frame in list(target_page.frames):
-            for selector in ("button", 'input[type="button"]', 'input[type="submit"]', '[role="button"]', "a"):
+            semantic = []
+            try:
+                semantic.extend([
+                    frame.get_by_role("button", name="확인", exact=True),
+                    frame.get_by_text("확인", exact=True),
+                    frame.locator('button:has-text("확인")'),
+                    frame.locator('input[type="button"],input[type="submit"],[role="button"],a')
+                ])
+            except Exception:
+                pass
+            for controls in semantic:
                 try:
-                    controls = frame.locator(selector)
-                    for index in range(min(controls.count(), 250)):
+                    for index in range(min(controls.count(), 300)):
                         candidate = controls.nth(index)
                         if not _visible(candidate) or not candidate.is_enabled():
                             continue
-                        label = " ".join(filter(None, [candidate.inner_text(timeout=350), candidate.get_attribute("value"), candidate.get_attribute("aria-label"), candidate.get_attribute("title")]))
-                        label = re.sub(r"\s+", "", label).casefold()
+                        try:
+                            label = " ".join(filter(None, [
+                                candidate.inner_text(timeout=300),
+                                candidate.get_attribute("value"),
+                                candidate.get_attribute("aria-label"),
+                                candidate.get_attribute("title")
+                            ]))
+                        except Exception:
+                            label = ""
+                        label = re.sub(r"\\s+", "", label).casefold()
                         if label == "확인":
                             return target_page, candidate
+                        try:
+                            parent = candidate.locator("xpath=ancestor-or-self::button[1]")
+                            if parent.count() and _visible(parent) and parent.is_enabled():
+                                parent_label = re.sub(r"\\s+", "", parent.inner_text(timeout=300) or "").casefold()
+                                if parent_label == "확인":
+                                    return target_page, parent
+                        except Exception:
+                            pass
                 except Exception:
                     continue
+            try:
+                controls = frame.locator('button,input[type="button"],input[type="submit"],[role="button"],a')
+                for index in range(min(controls.count(), 400)):
+                    candidate = controls.nth(index)
+                    if not _visible(candidate) or not candidate.is_enabled():
+                        continue
+                    label = candidate.evaluate("""el => (
+                        el.innerText || el.value || el.getAttribute('aria-label') ||
+                        el.getAttribute('title') || el.textContent || ''
+                    ).replace(/\\s+/g, '')""")
+                    if str(label).casefold() == "확인":
+                        return target_page, candidate
+            except Exception:
+                pass
     return None, None
 
 def _attach_image(page, image_path, site, log=None):
@@ -1130,16 +1169,16 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
     else:
         log(f"{site}: 이미지 업로드 안함 - 이미지 없이 게시 진행")
 
-    # Linfree's anti-bot/widget state settles more slowly than the other boards.
-    # Never treat a fixed short delay as proof; allow the page to settle, then
-    # explicitly pause for a human if its challenge is still present.
+    # Hand Linfree's visible CAPTCHA input to the operator immediately.
+    # Avoid the former fixed 8s + networkidle + generic 20s delay.
     if site == "린프리":
-        page.wait_for_timeout(8000)
-        try:
-            page.wait_for_load_state("networkidle", timeout=8000)
-        except Exception:
-            pass
-    _human_checkpoint(page, checkpoint, site, "등록 전 봇 확인", timeout_seconds=180, cancel_event=cancel_event)
+        _human_checkpoint(
+            page, checkpoint, site, "등록 전 보안문자 입력",
+            timeout_seconds=240, force_manual=True, cancel_event=cancel_event,
+            prompt_after_seconds=0
+        )
+    else:
+        _human_checkpoint(page, checkpoint, site, "등록 전 봇 확인", timeout_seconds=180, cancel_event=cancel_event)
     submit = _submit_button(page)
     if submit is None:
         raise RuntimeError("게시글 등록 버튼을 찾지 못했습니다. 작성 화면에서 직접 확인이 필요합니다.")
