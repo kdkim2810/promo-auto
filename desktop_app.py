@@ -115,9 +115,10 @@ class PromoAuto:
                 self.write_log(f"검사 완료: {ok}/5")
                 context.close()
         except Exception as e:
-            self.root.after(0, lambda: self.status.set(f"실행 오류: {e}"))
-            self.write_log(f"ERROR | {e}")
-            self.root.after(0, lambda: messagebox.showerror("실행 오류", str(e)))
+            error_text = str(e)
+            self.root.after(0, lambda msg=error_text: self.status.set(f"실행 오류: {msg}"))
+            self.write_log(f"ERROR | {error_text}")
+            self.root.after(0, lambda msg=error_text: messagebox.showerror("실행 오류", msg))
         finally:
             self.busy = False
             self.root.after(0, lambda: self.run_btn.configure(state="normal"))
