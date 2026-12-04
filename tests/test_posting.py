@@ -146,7 +146,7 @@ class LinfreeAttendanceTests(unittest.TestCase):
         logs = []
         posting._linfree_attendance(page, "testuser", logs.append, wait_seconds=75)
         self.assertEqual(page.clicked, 1)
-        self.assertTrue(page.visited[0].startswith(posting.LINFREE_ATTENDANCE_URL + "?"))
+        self.assertTrue(page.visited[0].startswith(posting.LINFREE_ATTENDANCE_SEARCH_URL + "?"))
         self.assertIn("stx=testuser", page.visited[0])
         self.assertGreaterEqual(sum(page.waits), 75_000)
         self.assertTrue(any("본인 계정 100P 지급 확인" in item for item in logs))
