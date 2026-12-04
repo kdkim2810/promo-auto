@@ -166,5 +166,40 @@ class LinfreeAttendanceTests(unittest.TestCase):
         self.assertEqual(page.clicked, 1)
 
 
+
+class FakeBody:
+    def __init__(self, text):
+        self.text = text
+
+    def inner_text(self, timeout=None):
+        return self.text
+
+
+class FakeCaptchaPage:
+    def __init__(self, text=""):
+        self.body = FakeBody(text)
+        self.frames = []
+
+    def locator(self, selector):
+        if selector == "body":
+            return self.body
+        raise AssertionError(f"Unexpected selector: {selector}")
+
+
+class CaptchaStateTests(unittest.TestCase):
+    def test_no_challenge_is_ready_to_submit(self):
+        page = FakeCaptchaPage("게시글 작성")
+        self.assertFalse(posting._captcha_visible(page))
+        self.assertTrue(posting._captcha_satisfied(page))
+
+    def test_visible_auto_registration_challenge_is_not_assumed_passed(self):
+        page = FakeCaptchaPage("자동등록방지 확인 중")
+        self.assertTrue(posting._captcha_visible(page))
+        self.assertFalse(posting._captcha_satisfied(page))
+
+    def test_uncertain_submission_is_distinct_from_pre_submit_failure(self):
+        self.assertTrue(issubclass(posting.PostSubmissionUncertain, RuntimeError))
+
+
 if __name__ == "__main__":
     unittest.main()
