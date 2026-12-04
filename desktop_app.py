@@ -4,6 +4,10 @@ import json
 import queue
 import threading
 import time
+import socket
+import subprocess
+import shutil
+import urllib.request
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from pathlib import Path
@@ -28,6 +32,7 @@ LOGIN_URLS = {
 }
 APP_DIR = Path(os.environ.get("PROMO_AUTO_DATA_DIR") or (Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "PromoAuto"))
 PROFILE = APP_DIR / "browser-profile"
+EDGE_PROFILE = APP_DIR / "edge-session"
 LOG = APP_DIR / "promo-auto.log"
 
 
@@ -500,25 +505,48 @@ class PromoAuto:
     def browser_worker(self):
         context = None
         browser_closed = threading.Event()
+        edge_process = None
         try:
             with sync_playwright() as p:
                 edge_candidates = [
                     Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe",
                     Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Microsoft/Edge/Application/msedge.exe",
                 ]
-                chrome_candidates = [
-                    Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Google/Chrome/Application/chrome.exe",
-                    Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)")) / "Google/Chrome/Application/chrome.exe",
-                ]
-                executable = next((x for x in edge_candidates + chrome_candidates if x.exists()), None)
+                executable = next((x for x in edge_candidates if x.exists()), None)
                 if executable is None:
-                    raise RuntimeError("Microsoft Edge 또는 Google Chrome을 찾을 수 없습니다.")
+                    raise RuntimeError("Microsoft Edge가 설치되어 있지 않습니다.")
 
-                # Visible, installed Edge/Chrome window with a persistent, user-controlled profile.
-                context = p.chromium.launch_persistent_context(
-                    str(PROFILE), executable_path=str(executable), headless=False,
-                    viewport=None, locale="ko-KR", args=["--start-maximized"]
-                )
+                # Start the user's installed Microsoft Edge as a normal visible process,
+                # with an isolated disposable profile. Attach only after Edge is running.
+                # This does not spoof/disable site bot checks; manual challenges remain manual.
+                if EDGE_PROFILE.exists():
+                    shutil.rmtree(EDGE_PROFILE, ignore_errors=True)
+                EDGE_PROFILE.mkdir(parents=True, exist_ok=True)
+                with socket.socket() as probe:
+                    probe.bind(("127.0.0.1", 0))
+                    debug_port = probe.getsockname()[1]
+                edge_args = [
+                    str(executable), f"--remote-debugging-port={debug_port}",
+                    f"--user-data-dir={EDGE_PROFILE}", "--no-first-run",
+                    "--no-default-browser-check", "--new-window", "--start-maximized",
+                    "about:blank"
+                ]
+                edge_process = subprocess.Popen(edge_args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                version_url = f"http://127.0.0.1:{debug_port}/json/version"
+                deadline = time.monotonic() + 25
+                while time.monotonic() < deadline:
+                    if edge_process.poll() is not None:
+                        raise RuntimeError("Microsoft Edge가 실행 직후 종료되었습니다.")
+                    try:
+                        with urllib.request.urlopen(version_url, timeout=1) as response:
+                            if response.status == 200:
+                                break
+                    except Exception:
+                        time.sleep(0.25)
+                else:
+                    raise TimeoutError("Microsoft Edge 원격 디버깅 연결 대기 시간 초과")
+                browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{debug_port}", timeout=15000)
+                context = browser.contexts[0] if browser.contexts else browser.new_context()
                 page = context.pages[0] if context.pages else context.new_page()
                 page.on("dialog", lambda dialog: dialog.accept() if dialog.type == "alert" else dialog.dismiss())
                 page.on("close", lambda: browser_closed.set())
@@ -530,8 +558,8 @@ class PromoAuto:
                 self.root.after(0, lambda: self.login_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.verify_login_btn.configure(state="normal"))
 
-                self.set_status("Edge/Chrome 브라우저 실행됨 | 저장된 브라우저 프로필 사용")
-                self.write_log("브라우저 실행됨 | 자동 전체 접속테스트 생략 | persistent profile")
+                self.set_status("Microsoft Edge 실행됨 | 매번 새 로그인 프로필 사용")
+                self.write_log("Microsoft Edge 일반 프로세스 실행 후 CDP 연결 | 임시 프로필 | 매 실행 시 신규 로그인")
                 while not browser_closed.is_set():
                     try:
                         command = self.commands.get(timeout=0.5)
@@ -611,6 +639,15 @@ class PromoAuto:
                     context.close()
                 except Exception:
                     pass
+            if edge_process and edge_process.poll() is None:
+                try:
+                    edge_process.terminate()
+                    edge_process.wait(timeout=5)
+                except Exception:
+                    try:
+                        edge_process.kill()
+                    except Exception:
+                        pass
             self.browser_ready = False
             self.worker_running = False
             if not self.closing:
