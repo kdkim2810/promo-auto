@@ -622,27 +622,33 @@ def _uploader_selected_image_count(context):
 
 def _select_file_in_open_uploader(page, image):
     """Use the uploader's own 사진 추가 control when its dialog is open but empty."""
-    for frame in list(page.frames):
-        for selector in ("button", "a", '[role="button"]', "[onclick]"):
-            try:
-                controls = frame.locator(selector)
-                for index in range(min(controls.count(), 120)):
-                    item = controls.nth(index)
-                    if not _visible(item) or not item.is_enabled():
-                        continue
-                    label = re.sub(r"\s+", "", " ".join(filter(None, (
-                        item.inner_text(timeout=200), item.get_attribute("aria-label"),
-                        item.get_attribute("title"), item.get_attribute("alt")
-                    ))))
-                    if label != "사진추가":
-                        continue
-                    with page.expect_file_chooser(timeout=4000) as chooser_info:
-                        item.click(timeout=4000)
-                    chooser_info.value.set_files(str(image), timeout=15000)
-                    page.wait_for_timeout(500)
-                    return True
-            except Exception:
+    for target_page in list(page.context.pages):
+        try:
+            if target_page.is_closed():
                 continue
+        except Exception:
+            continue
+        for frame in list(target_page.frames):
+            for selector in ("button", "a", '[role="button"]', "[onclick]"):
+                try:
+                    controls = frame.locator(selector)
+                    for index in range(min(controls.count(), 120)):
+                        item = controls.nth(index)
+                        if not _visible(item) or not item.is_enabled():
+                            continue
+                        label = re.sub(r"\s+", "", " ".join(filter(None, (
+                            item.inner_text(timeout=200), item.get_attribute("aria-label"),
+                            item.get_attribute("title"), item.get_attribute("alt")
+                        ))))
+                        if not label.startswith("사진추가"):
+                            continue
+                        with target_page.expect_file_chooser(timeout=4000) as chooser_info:
+                            item.click(timeout=4000)
+                        chooser_info.value.set_files(str(image), timeout=15000)
+                        target_page.wait_for_timeout(500)
+                        return True
+                except Exception:
+                    continue
     return False
 
 
