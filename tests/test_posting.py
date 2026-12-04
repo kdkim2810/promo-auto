@@ -232,7 +232,7 @@ class ManualCaptchaHandoffTests(unittest.TestCase):
             checkpoint_calls.append((site, stage, url))
             return True
 
-        with patch("posting.time.monotonic", side_effect=[0, 1, 2]):
+        with patch("posting.time.monotonic", side_effect=[0, 1, 30]):
             posting._human_checkpoint(
                 page, checkpoint, "프리베네", "등록 전 봇 확인",
                 timeout_seconds=180, force_manual=True
