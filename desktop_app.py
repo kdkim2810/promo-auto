@@ -490,16 +490,16 @@ class PromoAuto:
                                 self.post_results[name] = {"status": "게시 성공", "url": result_url}
                             except Exception as exc:
                                 if "등록 여부를 확인하지 못했습니다" in str(exc):
-                                    self.post_results[name] = {"status": "확인 필요 (중복 방지)", "url": ""}
+                                    self.post_results[name] = {"status": "확인 필요 (중복 방지)", "url": BOARD_URLS[name]}
                                 else:
-                                    self.post_results[name] = {"status": f"실패: {str(exc)[:130]}", "url": ""}
+                                    self.post_results[name] = {"status": f"실패: {str(exc)[:130]}", "url": BOARD_URLS[name]}
                                 self.write_log(f"{name} 게시 처리 결과: {exc}")
                             self._save_results()
                         self.set_status("게시 작업 종료 | 5개 사이트별 URL/실패 상태를 확인하세요.")
                         summary = []
                         for idx, (site_name, _) in enumerate(SITES, 1):
                             result = self.post_results[site_name]
-                            summary.append(f"{idx}. {site_name}: {result.get('url') or result.get('status', '미등록')}")
+                            summary.append(f"{idx}. {site_name}: {result.get('status', '미등록')} | {result.get('url') or BOARD_URLS[site_name]}")
                         self.root.after(0, lambda msg="\n".join(summary): messagebox.showinfo("5개 사이트 게시 결과", msg))
                     elif isinstance(command, tuple) and command[0] == "open_login":
                         _, name, url = command
