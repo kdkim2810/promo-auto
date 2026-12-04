@@ -753,12 +753,12 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
                     const target = new URL(String(url || ''), location.href);
                     const resource = target.hostname + target.pathname + target.search;
                     const uploadLike = /(photo|image|upload|attach|editor|file)/i.test(resource);
-                    const adLike = /(^|[?&\\/_.=-])(ad|ads|advert|banner|popup|popunder|click)([?&\\/_.=-]|$)|doubleclick|googlesyndication|adservice|popads/i.test(resource);
+                    const adLike = /(^|[?&\\/_.=-])(ad|ads|advert[a-z]*|banner|popup|popunder|click)([?&\\/_.=-]|$)|doubleclick|googlesyndication|adservice|popads/i.test(resource);
                     if (adLike && !uploadLike) return null;
                 } catch (_) {}
                 return originalOpen.call(window, url, name, features);
             };
-            const css = '[id*="ad_"],[class*="ad_popup"],[class*="ad-pop"],[id*="popup_ad"],[class*="popup-ad"],[class*="advertisement"]';
+            const css = '[id*="ad_"],[class*="ad_popup"],[class*="ad-pop"],[id*="popup_ad"],[class*="popup-ad"],[class*="advertisement"],[data-ad],.adsbygoogle,iframe[src*="doubleclick"],iframe[src*="googlesyndication"],iframe[src*="adservice"],iframe[src*="popads"]';
             const hideAds = () => {
                 if (!document.getElementById('promo-auto-ad-css')) {
                     const style = document.createElement('style');
@@ -783,7 +783,7 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
                 resource = (target.netloc + target.path + target.query).lower()
                 upload_like = re.search(r"(photo|image|upload|attach|editor|file)", resource)
                 ad_like = re.search(
-                    r"(^|[?&\\/_.=-])(ad|ads|advert|banner|popup|popunder|click)([?&\\/_.=-]|$)"
+                    r"(^|[?&\\/_.=-])(ad|ads|advert[a-z]*|banner|popup|popunder|click)([?&\\/_.=-]|$)"
                     r"|doubleclick|googlesyndication|adservice|popads",
                     resource
                 )
