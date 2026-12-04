@@ -1,10 +1,12 @@
-name: Build Windows desktop app
+name: Build and publish Promo Auto
 
 on:
   push:
     branches: [main]
     paths:
       - "desktop_app.py"
+      - "updater.py"
+      - "version.txt"
       - "requirements-desktop.txt"
       - ".github/workflows/build-desktop.yml"
   workflow_dispatch:
@@ -13,23 +15,52 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  build-and-publish:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Read release version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Get-Content version.txt -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version: $version" }
+          "version=$version" >> $env:GITHUB_OUTPUT
       - name: Install build dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-desktop.txt
       - name: Build standalone executable
         run: pyinstaller --noconfirm --clean --onefile --windowed --name promo-auto desktop_app.py
-      - name: Upload executable only
+      - name: Generate update manifest
+        shell: pwsh
+        run: |
+          $file = Get-Item "dist/promo-auto.exe"
+          $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
+          $manifest = @{
+            version = "\${{ steps.version.outputs.version }}"
+            file_name = "promo-auto.exe"
+            download_url = "https://github.com/kdkim2810/wow-inven-notifier/releases/download/promo-v\${{ steps.version.outputs.version }}/promo-auto.exe"
+            sha256 = $hash
+            size = $file.Length
+          } | ConvertTo-Json -Depth 4
+          [System.IO.File]::WriteAllText((Join-Path $PWD "dist/update.json"), $manifest, [System.Text.UTF8Encoding]::new($false))
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: promo-auto.exe
-          path: dist/promo-auto.exe
+          name: promo-auto-v\${{ steps.version.outputs.version }}
+          path: |
+            dist/promo-auto.exe
+            dist/update.json
           if-no-files-found: error
           retention-days: 30
+      - name: Publish public release
+        shell: pwsh
+        env:
+          GH_TOKEN: \${{ secrets.PROMO_RELEASES_TOKEN }}
+        run: |
+          if (-not $env:GH_TOKEN) { throw "PROMO_RELEASES_TOKEN secret is required to publish to wow-inven-notifier." }
+          gh release create "promo-v\${{ steps.version.outputs.version }}" dist/promo-auto.exe dist/update.json --repo kdkim2810/wow-inven-notifier --title "Promo Auto v\${{ steps.version.outputs.version }}" --notes "Promo Auto Windows executable. This release contains binaries and update metadata only."
