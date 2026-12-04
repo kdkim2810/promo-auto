@@ -101,7 +101,7 @@ def _find_write_page(page, board_url):
         if point_match:
             raise RuntimeError(
                 f"린프리 포인트 부족: 현재 {point_match.group(1)}P, 글쓰기 필요 {point_match.group(2)}P. "
-                f"출석은 저장했으며 오늘 재실행 시 60초 대기는 생략합니다."
+                f"출석은 저장했으며 오늘 재실행 시 300초 대기는 생략합니다."
             )
         raise RuntimeError(f"린프리 서버 응답: {message.strip()}")
 
@@ -963,7 +963,7 @@ def _linfree_current_points(page):
                 return None
     return None
 
-def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None, settle_buffer_seconds=5, state_path=None):
+def _linfree_attendance(page, username, log, wait_seconds=300, cancel_event=None, settle_buffer_seconds=5, state_path=None):
     if not username or not username.strip():
         raise RuntimeError("린프리: 출석 확인에 필요한 계정 아이디가 저장되어 있지 않습니다. 계정 설정에서 아이디를 확인하세요.")
     username = username.strip()
@@ -1146,7 +1146,7 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
             else:
                 log(f"린프리: 로그인 직후 MP {initial_points}P 확인 · 출석부터 진행")
             _linfree_attendance(
-                page, account_username, log, wait_seconds=60, settle_buffer_seconds=5,
+                page, account_username, log, wait_seconds=300, settle_buffer_seconds=5,
                 cancel_event=cancel_event, state_path=attendance_state_path
             )
             # Attendance is not proof that the post fee is covered. Re-read the
