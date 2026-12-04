@@ -339,31 +339,31 @@ class PromoAuto:
             }
             return null;
         }"""
-        // Give delayed iframe/chat bootstrapping a reasonable chance before
-        // reporting a missing input. The current browser tab stays on the homepage.
-        let chatReady = false;
-        const chatDeadline = time.monotonic() + 45;
-        while (time.monotonic() < chatDeadline && !this.stop_event.is_set()) {
-            for (const frame of page.frames) {
-                try {
-                    if (frame.locator("main.chat").count() || frame.locator("main[class~='chat']").count()) {
-                        const found = frame.evaluate(finder);
-                        if (found) { chatReady = true; break; }
-                    }
-                } catch (_) {}
-            }
-            if (chatReady) break;
-            page.wait_for_timeout(1000);
-        }
-        if (!chatReady) {
-            const frameInfo = [];
-            for (const frame of page.frames) {
-                try {
-                    frameInfo.push({url: frame.url, chat: frame.locator("main.chat").count()});
-                } catch (_) {}
-            }
-            self.write_log("UAMI7_CHAT_DIAGNOSTIC | " + JSON.stringify(frameInfo));
-        }
+        # Give delayed iframe/chat bootstrapping a reasonable chance before
+        # reporting a missing input. Keep the browser on the homepage.
+        chat_ready = False
+        chat_deadline = time.monotonic() + 45
+        while time.monotonic() < chat_deadline and not self.stop_event.is_set():
+            for frame in page.frames:
+                try:
+                    if frame.locator("main.chat").count() or frame.locator("main[class~='chat']").count():
+                        found = frame.evaluate(finder)
+                        if found:
+                            chat_ready = True
+                            break
+                except Exception:
+                    pass
+            if chat_ready:
+                break
+            page.wait_for_timeout(1000)
+        if not chat_ready:
+            frame_info = []
+            for frame in page.frames:
+                try:
+                    frame_info.append({"url": frame.url, "chat": frame.locator("main.chat").count()})
+                except Exception:
+                    pass
+            self.write_log("UAMI7_CHAT_DIAGNOSTIC | " + json.dumps(frame_info, ensure_ascii=False))
         for index, message in enumerate(messages, 1):
             if self.stop_event.is_set():
                 raise RuntimeError("UAMI7 채팅 단계가 사용자 요청으로 취소되었습니다.")
