@@ -1,7 +1,7 @@
 import re
 import time
 from datetime import datetime
-from urllib.parse import urljoin, urlparse, parse_qs
+from urllib.parse import urljoin, urlparse, parse_qs, urlencode
 from pathlib import Path
 
 BOARD_URLS = {
@@ -655,7 +655,12 @@ def _linfree_attendance(page, username, log, wait_seconds=75, cancel_event=None)
         raise RuntimeError("린프리: 출석 확인에 필요한 계정 아이디가 저장되어 있지 않습니다. 계정 설정에서 아이디를 확인하세요.")
     username = username.strip()
     today = datetime.now().strftime("%Y-%m-%d")
-    page.goto(LINFREE_ATTENDANCE_URL, wait_until="domcontentloaded", timeout=30000)
+    # Search by the exact member ID. The default attendance page only renders
+    # a short first page of users, so scanning it can miss an already-attended account.
+    attendance_url = LINFREE_ATTENDANCE_URL + "?" + urlencode({
+        "sca": "", "sfl": "mb_id,1", "stx": username
+    })
+    page.goto(attendance_url, wait_until="domcontentloaded", timeout=30000)
     page.wait_for_timeout(1000)
 
     # The live board exposes its selected day as #selectdate. Never infer that
@@ -711,7 +716,7 @@ def _linfree_attendance(page, username, log, wait_seconds=75, cancel_event=None)
             page.wait_for_load_state("domcontentloaded", timeout=10000)
         except Exception:
             pass
-        page.goto(LINFREE_ATTENDANCE_URL, wait_until="domcontentloaded", timeout=30000)
+        page.goto(attendance_url, wait_until="domcontentloaded", timeout=30000)
         page.wait_for_timeout(1200)
         date_field = page.locator("#selectdate").first
         board_date = (date_field.get_attribute("value") or "").strip() if date_field.count() else ""
