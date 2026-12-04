@@ -20,13 +20,14 @@ from posting import BOARD_URLS, PROMO_TITLE, PROMO_BODY, publish_one, PostSubmis
 
 SITES = [
     ("프리베네", "https://freebene.com/"),
-    ("UAMI7", "https://uami7.net/"),
+    ("프리월드", "https://free-world.xyz/"),
     ("린프리", "https://linfree.net/"),
     ("투데이존", "https://todayzo.net/"),
     ("오락실", "https://oraksil.cc/"),
 ]
 LOGIN_URLS = {
     "프리베네": "https://freebene.com/bbs/login.php",
+    "프리월드": "https://free-world.xyz/index.php?act=dispMemberLoginForm",
     "린프리": "https://linfree.net/bbs/login.php",
     "투데이존": "https://todayzo.net/bbs/login.php",
     "오락실": "https://oraksil.cc/bbs/login.php",
@@ -73,7 +74,7 @@ class PromoAuto:
 
         ttk.Label(root, text="Promo Auto", font=("맑은 고딕", 18, "bold")).pack(pady=(10, 1))
         ttk.Label(root, text=f"버전 {APP_VERSION}").pack(pady=(0, 2))
-        ttk.Label(root, text="5개 게시판에 동일한 홍보글을 등록하고 결과 URL을 관리합니다.").pack(pady=(0, 8))
+        ttk.Label(root, text="5개 게시판에 동일한 홍보글과 이미지를 등록하고 결과 URL을 관리합니다.").pack(pady=(0, 8))
         self.status = tk.StringVar(value="대기 중")
         ttk.Label(root, textvariable=self.status).pack()
 
@@ -106,8 +107,8 @@ class PromoAuto:
         self.retry_failed_btn.pack(side="left", padx=4)
         self.selected_post_btn = ttk.Button(buttons, text="선택 사이트 게시/재등록", command=self.post_selected, state="disabled")
         self.selected_post_btn.pack(side="left", padx=4)
-        self.verify_login_btn = ttk.Button(buttons, text="선택 사이트 로그인 상태 확인", command=self.verify_selected_login, state="disabled")
-        self.verify_login_btn.pack(side="left", padx=5)
+        self.reset_state_btn = ttk.Button(buttons, text="게시 상태 초기화", command=self.reset_post_states)
+        self.reset_state_btn.pack(side="left", padx=5)
         self.credentials_btn = ttk.Button(buttons, text="계정 설정", command=self.configure_credentials)
         self.credentials_btn.pack(side="left", padx=5)
         self.close_browser_btn = ttk.Button(buttons, text="브라우저 종료", command=self.stop_browser, state="disabled")
@@ -220,7 +221,7 @@ class PromoAuto:
 
     def start_posting(self):
         if not self.browser_ready:
-            messagebox.showinfo("브라우저 필요", "먼저 브라우저를 열어 로그인 상태를 확인하세요.")
+            messagebox.showinfo("브라우저 필요", "먼저 Edge 브라우저를 여세요. 사이트 로그인은 브라우저에서 직접 진행하면 됩니다.")
             return
         self.commands.put("post_all")
         if not self.image_path or not Path(self.image_path).is_file():
@@ -235,7 +236,7 @@ class PromoAuto:
 
     def post_selected(self):
         if not self.browser_ready:
-            messagebox.showinfo("브라우저 필요", "먼저 브라우저를 여세요.")
+            messagebox.showinfo("브라우저 필요", "먼저 Edge 브라우저를 여세요.")
             return
         names = list(self.tree.selection())
         if not names:
@@ -496,18 +497,16 @@ class PromoAuto:
         return not self._is_access_challenge(page)
 
     def ensure_site_login(self, page, name, home_url):
+        # No login-state detection loop. Open the site, try saved credentials once,
+        # then hand control to the user only if the login form still needs attention.
         page.goto(home_url, wait_until="domcontentloaded", timeout=45000)
         if not self.wait_for_site_ready(page, name):
             return False
-        page.wait_for_timeout(800)
+        page.wait_for_timeout(700)
         self.close_site_popups(page)
-        state = self.inspect_login_state(page, name, home_url)
-        if state == "로그인 확인됨":
-            return True
         auto_result = self.auto_login(page, name, home_url)
-        self.write_log(f"{name} 자동 로그인 시도: {auto_result}")
-        state = self.inspect_login_state(page, name, home_url)
-        if state == "로그인 확인됨":
+        self.write_log(f"{name} 자동 로그인 시도 결과: {auto_result}")
+        if "로그인 완료" in str(auto_result) or "로그인 성공" in str(auto_result):
             return True
         login_url = LOGIN_URLS.get(name, home_url)
         page.goto(login_url, wait_until="domcontentloaded", timeout=45000)
@@ -516,14 +515,14 @@ class PromoAuto:
         page.wait_for_timeout(500)
         self.close_site_popups(page)
         if not self.login_checkpoint(name, login_url):
-            self.set_status(f"{name}: 로그인 취소/실패 - 다음 사이트로 이동")
+            self.set_status(f"{name}: 사용자가 로그인을 취소했습니다.")
             return False
-        # Revisit homepage after the user completes login; verify the session there.
+        # User confirmed the login action. Proceed to the board and let the
+        # server response to the write form determine whether the session is valid.
         page.goto(home_url, wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(1000)
+        page.wait_for_timeout(700)
         self.close_site_popups(page)
-        state = self.inspect_login_state(page, name, home_url)
-        return state == "로그인 확인됨"
+        return True
 
     def selected_site(self):
         selection = self.tree.selection()
@@ -533,11 +532,19 @@ class PromoAuto:
         name = selection[0]
         return next(((n, u) for n, u in SITES if n == name), None)
 
-    def verify_selected_login(self):
-        site = self.selected_site()
-        if site and self.browser_ready:
-            self.commands.put(("verify_login", site[0], site[1]))
-            self.set_status(f"{site[0]} 로그인 상태 확인 중...")
+    def reset_post_states(self):
+        if any(str(item.get("status", "")).startswith("등록 진행 중") for item in self.post_results.values()):
+            messagebox.showwarning("초기화 불가", "게시 작업이 진행 중일 때는 상태를 초기화할 수 없습니다.")
+            return
+        if not messagebox.askyesno(
+            "게시 상태 초기화",
+            "5개 사이트의 저장된 게시 결과와 URL을 모두 초기화할까요?\n"
+            "실제 사이트에 이미 등록된 게시글은 삭제되지 않습니다."
+        ):
+            return
+        self.post_results = {name: {"status": "미등록", "url": ""} for name, _ in SITES}
+        self._save_results()
+        self.set_status("5개 사이트 게시 상태와 저장된 결과 URL을 초기화했습니다.")
 
     def configure_credentials(self):
         site = self.selected_site()
@@ -643,7 +650,6 @@ class PromoAuto:
                 self.root.after(0, lambda: self.post_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.selected_post_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.retry_failed_btn.configure(state="disabled"))
-                self.root.after(0, lambda: self.verify_login_btn.configure(state="disabled"))
                 self.set_status("브라우저 종료 확인됨")
         threading.Thread(target=terminate_owned_edge, daemon=True).start()
 
@@ -1084,7 +1090,6 @@ class PromoAuto:
                 self.root.after(0, lambda: self.post_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.selected_post_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="normal"))
-                self.root.after(0, lambda: self.verify_login_btn.configure(state="normal"))
 
                 self.set_status("Edge InPrivate 실행됨 | 확장 비활성화 | 신규 로그인")
                 self.edge_process = edge_process
@@ -1151,10 +1156,6 @@ class PromoAuto:
                             result = self.post_results[site_name]
                             summary.append(f"{idx}. {site_name}: {result.get('status', '미등록')} | {result.get('url') or BOARD_URLS[site_name]}")
                         self.root.after(0, lambda msg="\n".join(summary): messagebox.showinfo("5개 사이트 게시 결과", msg))
-                    elif isinstance(command, tuple) and command[0] == "verify_login":
-                        _, name, url = command
-                        self.close_site_popups(page)
-                        self.inspect_login_state(page, name, url)
                     elif command == "close":
                         break
 
