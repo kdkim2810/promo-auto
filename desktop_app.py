@@ -25,8 +25,8 @@ class PromoAuto:
     def __init__(self, root):
         self.root = root
         root.title("Promo Auto - 사이트 접속 확인")
-        root.geometry("760x540")
-        root.minsize(680, 470)
+        root.geometry("820x610")
+        root.minsize(740, 560)
         root.protocol("WM_DELETE_WINDOW", self.close_app)
         APP_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -49,16 +49,21 @@ class PromoAuto:
         buttons.pack(pady=8)
         self.run_btn = ttk.Button(buttons, text="접속 테스트 시작", command=self.start)
         self.run_btn.pack(side="left", padx=5)
-        self.retry_btn = ttk.Button(buttons, text="린프리 인증 후 재검사", command=self.retry_linfree, state="disabled")
+        self.retry_btn = ttk.Button(buttons, text="린프리 재검사", command=self.retry_linfree, state="disabled")
         self.retry_btn.pack(side="left", padx=5)
+        self.login_btn = ttk.Button(buttons, text="선택 사이트 로그인", command=self.open_selected_login, state="disabled")
+        self.login_btn.pack(side="left", padx=5)
+        self.verify_login_btn = ttk.Button(buttons, text="로그인 상태 확인", command=self.verify_selected_login, state="disabled")
+        self.verify_login_btn.pack(side="left", padx=5)
         self.close_browser_btn = ttk.Button(buttons, text="브라우저 종료", command=self.stop_browser, state="disabled")
         self.close_browser_btn.pack(side="left", padx=5)
         ttk.Button(buttons, text="로그 폴더 열기", command=self.open_log_folder).pack(side="left", padx=5)
 
         ttk.Label(
             root,
-            text="브라우저를 닫지 않고 유지합니다. 린프리에서 직접 인증을 마친 뒤 '린프리 인증 후 재검사'를 누르세요.\n"
-                 "로그인 세션은 이 PC에만 저장되며 저장소로 전송되지 않습니다.",
+            text="사이트 행을 선택하고 '선택 사이트 로그인'을 누른 뒤 브라우저에서 직접 로그인하세요.\n"
+                 "로그인이 끝나면 '로그인 상태 확인'을 누르세요. 계정·비밀번호는 프로그램에 저장하거나 전송하지 않습니다.\n"
+                 "로그인 세션은 이 PC에만 저장됩니다.",
             foreground="#555",
             justify="center"
         ).pack(pady=(2, 12))
@@ -90,6 +95,26 @@ class PromoAuto:
             self.retry_btn.configure(state="disabled")
             self.commands.put("retry_linfree")
             self.set_status("린프리 재검사 중...")
+
+    def selected_site(self):
+        selection = self.tree.selection()
+        if not selection:
+            messagebox.showinfo("사이트 선택", "로그인 테스트할 사이트 행을 먼저 선택하세요.")
+            return None
+        name = selection[0]
+        return next(((n, u) for n, u in SITES if n == name), None)
+
+    def open_selected_login(self):
+        site = self.selected_site()
+        if site and self.browser_ready:
+            self.commands.put(("open_login", site[0], site[1]))
+            self.set_status(f"{site[0]} 로그인 페이지 여는 중...")
+
+    def verify_selected_login(self):
+        site = self.selected_site()
+        if site and self.browser_ready:
+            self.commands.put(("verify_login", site[0], site[1]))
+            self.set_status(f"{site[0]} 로그인 상태 확인 중...")
 
     def stop_browser(self):
         if self.worker_running:
@@ -143,6 +168,33 @@ class PromoAuto:
             self.write_log(f"{name} | {url} | {detail}")
             return detail
 
+    def inspect_login_state(self, page, name, url):
+        try:
+            page.wait_for_timeout(1000)
+            title = page.title().strip()[:100]
+            body = page.locator("body").inner_text(timeout=5000)[:10000].lower()
+            logout_markers = ["로그아웃", "로그아웃하기", "logout", "sign out"]
+            login_markers = ["로그인", "login", "sign in", "회원가입"]
+            logged_in = any(marker in body for marker in logout_markers)
+            logged_out = any(marker in body for marker in login_markers)
+            if logged_in:
+                result = "로그인 확인됨"
+            elif logged_out:
+                result = "로그아웃 상태(로그인 필요)"
+            else:
+                result = "판별 불가(페이지 표시 확인 필요)"
+            old_values = self.tree.item(name, "values")
+            access_detail = old_values[1] if len(old_values) > 1 else "접속 상태 미확인"
+            self.set_row(name, f"{access_detail} | {result}")
+            self.set_status(f"{name}: {result}")
+            self.write_log(f"{name} | LOGIN_CHECK | {result} | title={title}")
+            return result
+        except Exception as exc:
+            result = f"로그인 상태 확인 실패 | {str(exc)[:150]}"
+            self.set_status(f"{name}: {result}")
+            self.write_log(f"{name} | LOGIN_CHECK | {result}")
+            return result
+
     def browser_worker(self):
         context = None
         try:
@@ -168,6 +220,8 @@ class PromoAuto:
                 self.browser_ready = True
                 self.root.after(0, lambda: self.retry_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="normal"))
+                self.root.after(0, lambda: self.login_btn.configure(state="normal"))
+                self.root.after(0, lambda: self.verify_login_btn.configure(state="normal"))
 
                 successes = 0
                 for name, url in SITES:
@@ -182,7 +236,19 @@ class PromoAuto:
 
                 while True:
                     command = self.commands.get()
-                    if command == "retry_linfree":
+                    if isinstance(command, tuple) and command[0] == "open_login":
+                        _, name, url = command
+                        try:
+                            page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                            page.wait_for_timeout(3000)
+                            self.set_status(f"{name}: 브라우저에서 직접 로그인한 뒤 '로그인 상태 확인'을 누르세요.")
+                            self.write_log(f"{name} | LOGIN_PAGE_OPENED | {url}")
+                        except Exception as exc:
+                            self.set_status(f"{name} 로그인 페이지 열기 실패: {str(exc)[:160]}")
+                    elif isinstance(command, tuple) and command[0] == "verify_login":
+                        _, name, url = command
+                        self.inspect_login_state(page, name, url)
+                    elif command == "retry_linfree":
                         detail = self.inspect_page(page, "린프리", "https://linfree.net/")
                         if detail.startswith("접속 성공"):
                             self.set_status("린프리 재검사 성공")
@@ -211,6 +277,8 @@ class PromoAuto:
                 self.root.after(0, lambda: self.run_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.retry_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="disabled"))
+                self.root.after(0, lambda: self.login_btn.configure(state="disabled"))
+                self.root.after(0, lambda: self.verify_login_btn.configure(state="disabled"))
                 self.set_status("브라우저 종료됨")
 
     def close_app(self):
