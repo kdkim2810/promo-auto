@@ -579,7 +579,7 @@ def _select_uami_category(page):
 
 
 def _find_image_confirm(context):
-    """Locate the uploader confirmation action without depending on its image URL."""
+    """Locate uploader confirmation by control semantics, not a hard-coded asset URL."""
     for target_page in list(context.pages):
         try:
             if target_page.is_closed():
@@ -587,13 +587,8 @@ def _find_image_confirm(context):
         except Exception:
             continue
         for frame in list(target_page.frames):
-            # First try accessible text and semantic controls.
-            selectors = [
-                'button', 'input[type="button"]', 'input[type="submit"]',
-                '[role="button"]', 'a', '[onclick]',
-                'img.button', 'img[role="button"]', 'img[onclick]'
-            ]
-            for selector in selectors:
+            # Text-labelled buttons first.
+            for selector in ('button', 'input[type="button"]', 'input[type="submit"]', '[role="button"]', 'a', '[onclick]'):
                 try:
                     controls = frame.locator(selector)
                     for index in range(min(controls.count(), 400)):
@@ -601,11 +596,10 @@ def _find_image_confirm(context):
                         if not _visible(candidate):
                             continue
                         try:
-                            enabled = candidate.is_enabled()
+                            if not candidate.is_enabled():
+                                continue
                         except Exception:
-                            enabled = True
-                        if not enabled:
-                            continue
+                            pass
                         try:
                             label = " ".join(filter(None, [
                                 candidate.inner_text(timeout=250),
@@ -619,17 +613,6 @@ def _find_image_confirm(context):
                             label = ""
                         if label == "확인":
                             return target_page, candidate
-                        # The legacy CHEditor control is an image. It has no
-                        # visible text, so accept a generic clickable image
-                        # button only inside the photo-uploader dialog.
-                        if selector.startswith("img"):
-                            try:
-                                dialog_text = target_page.locator("body").inner_text(timeout=500) or ""
-                            except Exception:
-                                dialog_text = ""
-                            if "내 PC 사진 넣기" in dialog_text or ("사진 추가" in dialog_text and "최대" in dialog_text):
-                                return target_page, candidate
-                        # Text may live in a child span or image inside a button.
                         try:
                             parent = candidate.locator("xpath=ancestor-or-self::*[self::button or self::a or @role='button' or @onclick][1]")
                             if parent.count() and _visible(parent) and parent.is_enabled():
@@ -640,6 +623,41 @@ def _find_image_confirm(context):
                             pass
                 except Exception:
                     continue
+
+            # Legacy CHEditor renders confirmation as an image control with no
+            # text. Scope it to the visible photo dialog and choose the bottom
+            # action row's left-most image (confirmation precedes cancel).
+            try:
+                body_text = target_page.locator("body").inner_text(timeout=500) or ""
+            except Exception:
+                body_text = ""
+            if "내 PC 사진 넣기" not in body_text and not ("사진 추가" in body_text and "최대" in body_text):
+                continue
+            try:
+                images = frame.locator('img.button, img[role="button"], img[onclick]')
+                candidates = []
+                for index in range(min(images.count(), 100)):
+                    candidate = images.nth(index)
+                    if not _visible(candidate):
+                        continue
+                    try:
+                        if not candidate.is_enabled():
+                            continue
+                    except Exception:
+                        pass
+                    try:
+                        position = candidate.evaluate("""el => {
+                            const r = el.getBoundingClientRect();
+                            return {top:r.top, left:r.left, bottom:r.bottom};
+                        }""")
+                        candidates.append((float(position["bottom"]), float(position["left"]), candidate))
+                    except Exception:
+                        candidates.append((float(index), float(index), candidate))
+                if candidates:
+                    candidates.sort(key=lambda item: (-item[0], item[1]))
+                    return target_page, candidates[0][2]
+            except Exception:
+                pass
     return None, None
 
 def _attach_image(page, image_path, site, log=None):
