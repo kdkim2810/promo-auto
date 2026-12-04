@@ -1,0 +1,132 @@
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+APP_VERSION = "1.0.0"
+REPOSITORY = "kdkim2810/wow-inven-notifier"
+LATEST_RELEASE_API = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
+APP_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "PromoAuto"
+UPDATE_DIR = APP_DIR / "update"
+
+
+def _version_tuple(value):
+    try:
+        return tuple(int(part) for part in value.strip().lstrip("v").split("."))
+    except (AttributeError, TypeError, ValueError):
+        return (0,)
+
+
+def _read_url(url, timeout=12):
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": "PromoAuto-Updater", "Accept": "application/vnd.github+json"},
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read()
+
+
+def _download_verified(url, expected_sha256, expected_size, destination):
+    digest = hashlib.sha256()
+    size = 0
+    request = urllib.request.Request(url, headers={"User-Agent": "PromoAuto-Updater"})
+    with urllib.request.urlopen(request, timeout=60) as response, open(destination, "wb") as output:
+        while True:
+            chunk = response.read(1024 * 1024)
+            if not chunk:
+                break
+            output.write(chunk)
+            digest.update(chunk)
+            size += len(chunk)
+    if size != int(expected_size) or digest.hexdigest().lower() != expected_sha256.lower():
+        destination.unlink(missing_ok=True)
+        raise ValueError("업데이트 파일 크기 또는 SHA-256 검증에 실패했습니다.")
+    return destination
+
+
+def _start_windows_swap(new_file):
+    current_exe = Path(sys.executable).resolve()
+    backup = current_exe.with_name(current_exe.stem + ".previous.exe")
+    script = UPDATE_DIR / "apply-update.ps1"
+    log_file = UPDATE_DIR / "update.log"
+    script.write_text(
+        r"""
+param([int]$OldPid, [string]$CurrentExe, [string]$NewExe, [string]$BackupExe, [string]$LogFile)
+$ErrorActionPreference = 'Stop'
+try {
+    if ($OldPid -gt 0) { Wait-Process -Id $OldPid -ErrorAction SilentlyContinue }
+    Start-Sleep -Milliseconds 700
+    if (Test-Path -LiteralPath $BackupExe) { Remove-Item -LiteralPath $BackupExe -Force }
+    Copy-Item -LiteralPath $CurrentExe -Destination $BackupExe -Force
+    Move-Item -LiteralPath $NewExe -Destination $CurrentExe -Force
+    $p = Start-Process -FilePath $CurrentExe -PassThru
+    Start-Sleep -Seconds 8
+    $p.Refresh()
+    if ($p.HasExited) { throw '새 버전 프로세스가 시작 직후 종료되었습니다.' }
+    Remove-Item -LiteralPath $BackupExe -Force -ErrorAction SilentlyContinue
+    Add-Content -LiteralPath $LogFile -Value '업데이트 교체 및 실행 성공'
+} catch {
+    Add-Content -LiteralPath $LogFile -Value ('업데이트 실패: ' + $_.Exception.Message)
+    if (Test-Path -LiteralPath $BackupExe) {
+        if (Test-Path -LiteralPath $CurrentExe) { Remove-Item -LiteralPath $CurrentExe -Force }
+        Move-Item -LiteralPath $BackupExe -Destination $CurrentExe -Force
+        Start-Process -FilePath $CurrentExe
+        Add-Content -LiteralPath $LogFile -Value '이전 버전으로 롤백 완료'
+    }
+}
+""".strip(),
+        encoding="utf-8",
+    )
+    args = [
+        "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-WindowStyle", "Hidden", "-File", str(script),
+        "-OldPid", str(os.getpid()),
+        "-CurrentExe", str(current_exe),
+        "-NewExe", str(new_file),
+        "-BackupExe", str(backup),
+        "-LogFile", str(log_file),
+    ]
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.Popen(args, creationflags=creationflags, close_fds=True)
+
+
+def check_for_updates():
+    """Return True when this process has handed off to the Windows updater."""
+    if not getattr(sys, "frozen", False) or not sys.platform.startswith("win"):
+        return False
+    try:
+        release = json.loads(_read_url(LATEST_RELEASE_API, timeout=8).decode("utf-8"))
+        asset = next(
+            (item for item in release.get("assets", []) if item.get("name") == "update.json"),
+            None,
+        )
+        if not asset:
+            return False
+        manifest = json.loads(_read_url(asset["browser_download_url"], timeout=8).decode("utf-8"))
+        latest = str(manifest.get("version", "")).strip()
+        if not latest or _version_tuple(latest) <= _version_tuple(APP_VERSION):
+            return False
+
+        url = manifest.get("download_url")
+        sha256 = manifest.get("sha256")
+        size = manifest.get("size")
+        if not url or not sha256 or not size:
+            raise ValueError("업데이트 정보가 불완전합니다.")
+
+        UPDATE_DIR.mkdir(parents=True, exist_ok=True)
+        staged = UPDATE_DIR / "promo-auto-new.exe"
+        _download_verified(url, sha256, size, staged)
+        _start_windows_swap(staged)
+        return True
+    except Exception as exc:
+        try:
+            UPDATE_DIR.mkdir(parents=True, exist_ok=True)
+            with (UPDATE_DIR / "update.log").open("a", encoding="utf-8") as log:
+                log.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] 자동 업데이트 건너뜀: {exc}\n")
+        except Exception:
+            pass
+        return False
