@@ -101,15 +101,26 @@ class PromoAuto:
         self.set_status(f"{name} 접속 확인 중...")
         try:
             response = page.goto(url, wait_until="domcontentloaded", timeout=30000)
-            page.wait_for_timeout(1200)
+            page.wait_for_timeout(3000)
             code = response.status if response else "응답 없음"
-            title = page.title().strip()[:100]
-            body = ""
-            try:
-                body = page.locator("body").inner_text(timeout=3500)[:2500].lower()
-            except Exception:
-                pass
-            combined = (title + " " + body).lower()
+
+            def read_page_state():
+                current_title = page.title().strip()[:100]
+                current_body = ""
+                try:
+                    current_body = page.locator("body").inner_text(timeout=5000)[:2500].lower()
+                except Exception:
+                    pass
+                return current_title, current_body, (current_title + " " + current_body).lower()
+
+            title, body, combined = read_page_state()
+            challenge_markers = [
+                "making sure you're not a bot", "captcha", "verify you are human",
+                "checking your browser", "사람인지 확인"
+            ]
+            if any(x in combined for x in challenge_markers):
+                page.wait_for_timeout(6000)
+                title, body, combined = read_page_state()
             if code == 403:
                 detail = f"접속 제한 HTTP 403 | {title}"
             elif code == 429:
