@@ -112,6 +112,11 @@ jobs:
             }
             Remove-Item -LiteralPath $probe -Recurse -Force
           }
+      - name: Build independent update fixture and test real EXE replacement/rollback
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed --name promo-update-fixture --distpath build/fixture-dist --workpath build/fixture-work --specpath build ci/update_fixture.py
+          python ci/check_packaged_update.py (Resolve-Path "dist/promo-auto.exe") (Resolve-Path "build/fixture-dist/promo-update-fixture.exe")
       - name: Generate update manifest
         shell: pwsh
         run: |
