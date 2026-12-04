@@ -129,6 +129,7 @@ class PromoAuto:
         self.browser_ready = False
         self.closing = False
         self.edge_process = None
+        self.edge_debug_port = None
         self.results_path = APP_DIR / "post-results.json"
         self.post_results = {name: {"status": "미등록", "url": ""} for name, _ in SITES}
         try:
@@ -601,26 +602,28 @@ class PromoAuto:
                 except Exception:
                     pass
 
-        # Edge can detach/re-parent renderer and utility processes, so taskkill
-        # /T alone may leave the visible window alive. Terminate only msedge.exe
-        # processes whose command line carries this app's isolated profile;
-        # other Edge windows/profiles remain untouched.
+        # Edge can detach child processes. Match the isolated profile without
+        # case sensitivity and retry until all processes for this app are gone.
         try:
             profile = str(EDGE_PROFILE).replace("'", "''")
             script = (
                 "$profile = '" + profile + "'; "
-                "Get-CimInstance Win32_Process -Filter \"Name = 'msedge.exe'\" | "
-                "Where-Object { $_.CommandLine -and $_.CommandLine.Contains($profile) } | "
-                "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+                "1..6 | ForEach-Object { "
+                "$owned = Get-CimInstance Win32_Process -Filter \"Name = 'msedge.exe'\" | "
+                "Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($profile,[StringComparison]::OrdinalIgnoreCase) -ge 0 }; "
+                "if (-not $owned) { break }; "
+                "$owned | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; "
+                "Start-Sleep -Milliseconds 350 }"
             )
             subprocess.run(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                check=False, timeout=12
+                check=False, timeout=15
             )
         except Exception:
             pass
         self.edge_process = None
+        self.edge_debug_port = None
 
     def stop_browser(self):
         if self.worker_running:
@@ -628,9 +631,7 @@ class PromoAuto:
             self.set_status("Edge 종료 요청 중...")
             self.stop_event.set()
             self.commands.put("close")
-            # Edge launches renderer/GPU/network child processes. Terminating only
-            # the launcher can leave the visible browser window orphaned.
-            self._kill_edge_process_tree()
+            # Worker cleanup closes the CDP session before terminating owned processes.
 
     def inspect_page(self, page, name, url):
         self.set_status(f"{name} 접속 확인 중...")
@@ -981,6 +982,7 @@ class PromoAuto:
 
     def browser_worker(self):
         context = None
+        browser = None
         browser_closed = threading.Event()
         edge_process = None
         try:
@@ -1012,6 +1014,7 @@ class PromoAuto:
                 ]
                 edge_process = subprocess.Popen(edge_args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 self.edge_process = edge_process
+                self.edge_debug_port = debug_port
                 version_url = f"http://127.0.0.1:{debug_port}/json/version"
                 deadline = time.monotonic() + 25
                 while time.monotonic() < deadline:
@@ -1155,6 +1158,11 @@ class PromoAuto:
                     context.close()
                 except Exception:
                     pass
+            if browser is not None:
+                try:
+                    browser.close()
+                except Exception as exc:
+                    self.write_log(f"EDGE_CDP_CLOSE_ERROR | {str(exc)[:160]}")
             self._kill_edge_process_tree()
             try:
                 shutil.rmtree(EDGE_PROFILE, ignore_errors=True)
