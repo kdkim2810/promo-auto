@@ -45,6 +45,16 @@ def _version_tuple(value):
         return (0,)
 
 
+def _latest_promo_release(releases):
+    candidates = []
+    for item in releases:
+        tag = str(item.get("tag_name", ""))
+        version = tag.removeprefix("promo-v")
+        if tag.startswith("promo-v") and re.fullmatch(r"\d+\.\d+\.\d+", version):
+            candidates.append((_version_tuple(version), version, item))
+    return max(candidates, key=lambda entry: entry[0])[1:] if candidates else None
+
+
 def _read_url(url, timeout=12):
     with _open_url(url, timeout) as response:
         return response.read()
@@ -123,17 +133,10 @@ def check_for_updates():
         return False
     try:
         releases = json.loads(_read_url(LATEST_RELEASE_API, timeout=8).decode("utf-8"))
-        promo_releases = []
-        for item in releases:
-            tag = str(item.get("tag_name", ""))
-            version = tag.removeprefix("promo-v")
-            if tag.startswith("promo-v") and re.fullmatch(r"\\d+\\.\\d+\\.\\d+", version):
-                promo_releases.append(( _version_tuple(version), version, item))
-        if not promo_releases:
+        selected = _latest_promo_release(releases)
+        if not selected:
             return False
-        _, release_version, release = max(promo_releases, key=lambda entry: entry[0])
-        if not release:
-            return False
+        release_version, release = selected
         asset = next(
             (item for item in release.get("assets", []) if item.get("name") == "update.json"),
             None,
