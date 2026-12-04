@@ -285,8 +285,10 @@ class LinfreePointParsingTests(unittest.TestCase):
 
 class ImageConfirmDiscoveryTests(unittest.TestCase):
     class Control:
-        def __init__(self, label):
+        def __init__(self, label="", left=0, bottom=0):
             self.label = label
+            self.left = left
+            self.bottom = bottom
             self.first = self
         def count(self):
             return 1
@@ -298,6 +300,8 @@ class ImageConfirmDiscoveryTests(unittest.TestCase):
             return self.label
         def get_attribute(self, name):
             return None
+        def evaluate(self, script):
+            return {"top": self.bottom - 20, "left": self.left, "bottom": self.bottom}
 
     class Controls:
         def __init__(self, items):
@@ -311,13 +315,25 @@ class ImageConfirmDiscoveryTests(unittest.TestCase):
         def __init__(self, controls):
             self.controls = controls
         def locator(self, selector):
-            return self.controls if selector == "button" else ImageConfirmDiscoveryTests.Controls([])
+            if selector == "button" or selector == '[onclick]':
+                return self.controls
+            if selector.startswith("img.button"):
+                return self.controls
+            return ImageConfirmDiscoveryTests.Controls([])
+
+    class Body:
+        def inner_text(self, timeout=None):
+            return "내 PC 사진 넣기 사진 추가 1장 / 최대 12장 사진"
 
     class Page:
         def __init__(self, frames):
             self.frames = frames
         def is_closed(self):
             return False
+        def locator(self, selector):
+            if selector == "body":
+                return ImageConfirmDiscoveryTests.Body()
+            return ImageConfirmDiscoveryTests.Controls([])
 
     class Context:
         def __init__(self, pages):
@@ -332,6 +348,18 @@ class ImageConfirmDiscoveryTests(unittest.TestCase):
         )
         self.assertIs(found_page, uploader_page)
         self.assertIs(found_control, confirm)
+
+    def test_finds_image_confirmation_without_asset_url_dependency(self):
+        post_page = self.Page([self.Frame(self.Controls([]))])
+        confirm_image = self.Control("", left=940, bottom=410)
+        cancel_image = self.Control("", left=1000, bottom=410)
+        toolbar_image = self.Control("", left=720, bottom=160)
+        uploader_page = self.Page([self.Frame(self.Controls([toolbar_image, cancel_image, confirm_image]))])
+        found_page, found_control = posting._find_image_confirm(
+            self.Context([post_page, uploader_page])
+        )
+        self.assertIs(found_page, uploader_page)
+        self.assertIs(found_control, confirm_image)
 
 
 class CaptchaStateTests(unittest.TestCase):
