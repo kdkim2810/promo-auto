@@ -1,0 +1,47 @@
+name: Linfree authenticated account check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ci/check_linfree_account.py"
+      - ".github/workflows/linfree-account-check.yml"
+      - "posting.py"
+      - "tests/test_posting.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linfree-authenticated-check
+  cancel-in-progress: true
+
+jobs:
+  account-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      LINFREE_USERNAME: ${{ secrets.LINFREE_USERNAME }}
+      LINFREE_PASSWORD: ${{ secrets.LINFREE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install browser
+        run: |
+          python -m pip install --upgrade pip
+          pip install playwright==1.55.0
+          python -m playwright install --with-deps chromium
+      - name: Verify authenticated login and point balance (read-only)
+        run: python ci/check_linfree_account.py
+      - name: Upload redacted account-check result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linfree-account-check
+          path: linfree-account-check.json
+          if-no-files-found: error
+          retention-days: 7
