@@ -720,7 +720,7 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
         page.wait_for_timeout(1200)
 
     try:
-            click_submit()
+        click_submit()
         result_url = _verify_post(page, title, board_url, timeout_seconds=10)
 
         # If the site kept the editor open and still shows a challenge, give its
