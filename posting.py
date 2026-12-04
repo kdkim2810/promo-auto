@@ -667,7 +667,10 @@ def _attach_image(page, image_path, site, log=None):
                 continue
         return False
 
+    upload_dialog_processed = False
+
     def upload_inputs(target_page, *, popup=False):
+        nonlocal upload_dialog_processed
         for frame in target_page.frames:
             try:
                 inputs = frame.locator('input[type="file"]')
@@ -688,29 +691,44 @@ def _attach_image(page, image_path, site, log=None):
                             # A file input owned by the actual post form will be
                             # submitted with the post; no separate upload action is needed.
                             return True
-                        action_selectors = (
-                            'button:has-text("업로드")', 'a:has-text("업로드")',
-                            'input[type="submit"][value*="업로드"]',
-                            'button:has-text("삽입")', 'button:has-text("사진 추가")',
-                            'button:has-text("사진첨부")', 'button:has-text("첨부")',
-                            'input[type="button"][value*="확인"]', 'button:has-text("확인")'
-                        )
-                        action_scope = target_page
-                        if not popup:
-                            for dialog_selector in ('[role="dialog"]:visible', '.modal:visible', '.cke_dialog:visible'):
-                                candidate = target_page.locator(dialog_selector).first
-                                if _visible(candidate):
-                                    action_scope = candidate
+
+                        # CHEditor's "내 PC 사진 넣기" dialog has a separate
+                        # confirmation button. Never click "사진 추가" again here:
+                        # doing so reopens the file chooser and repeats the upload.
+                        upload_dialog_processed = True
+                        confirm = None
+                        try:
+                            buttons = frame.locator("button")
+                            for button_index in range(buttons.count()):
+                                candidate = buttons.nth(button_index)
+                                if not _visible(candidate) or not candidate.is_enabled():
+                                    continue
+                                label = re.sub(r"\\s+", " ", (candidate.inner_text(timeout=500) or "")).strip()
+                                if label == "확인":
+                                    confirm = candidate
                                     break
-                        for selector in action_selectors:
-                            action = action_scope.locator(selector).first
-                            if _visible(action) and action.is_enabled():
-                                try:
-                                    action.click(timeout=4000)
-                                    target_page.wait_for_timeout(1800)
-                                except Exception:
-                                    pass
-                                break
+                        except Exception:
+                            confirm = None
+                        if confirm is None:
+                            try:
+                                candidate = frame.locator(
+                                    'input[type="button"][value="확인"], input[type="submit"][value="확인"]'
+                                ).first
+                                if _visible(candidate) and candidate.is_enabled():
+                                    confirm = candidate
+                            except Exception:
+                                confirm = None
+                        if confirm is None:
+                            if log:
+                                log(f"{site}: 사진 선택 완료 · 업로더의 정확한 '확인' 버튼을 찾지 못함")
+                            return False
+                        try:
+                            confirm.click(timeout=5000)
+                            target_page.wait_for_timeout(1500)
+                        except Exception as exc:
+                            if log:
+                                log(f"{site}: 사진 업로더 확인 버튼 클릭 실패: {str(exc)[:100]}")
+                            return False
                         if editor_preview():
                             return True
                         try:
@@ -719,6 +737,7 @@ def _attach_image(page, image_path, site, log=None):
                                 return True
                         except Exception:
                             pass
+                        return False
                     except Exception:
                         continue
             except Exception:
@@ -784,6 +803,8 @@ def _attach_image(page, image_path, site, log=None):
                             return True
                         if upload_inputs(page, popup=False):
                             return True
+                        if upload_dialog_processed:
+                            return report("사진 선택 후 확인 처리까지 진행했으나 에디터 첨부를 확인하지 못함")
                     except Exception:
                         # A toolbar may open a same-origin upload popup or an
                         # in-page dialog with a file input instead of a native chooser.
@@ -796,8 +817,12 @@ def _attach_image(page, image_path, site, log=None):
                                 pass
                             if upload_inputs(uploader, popup=True):
                                 return True
+                            if upload_dialog_processed:
+                                return report("사진 선택 후 확인 처리까지 진행했으나 에디터 첨부를 확인하지 못함")
                         if upload_inputs(page, popup=False):
                             return True
+                        if upload_dialog_processed:
+                            return report("사진 선택 후 확인 처리까지 진행했으나 에디터 첨부를 확인하지 못함")
                         if editor_preview():
                             return True
             except Exception:
@@ -806,6 +831,8 @@ def _attach_image(page, image_path, site, log=None):
     # Last resort: use a file input only if it belongs to the actual post form.
     if upload_inputs(page, popup=False):
         return True
+    if upload_dialog_processed:
+        return report("사진 선택 후 확인 처리까지 진행했으나 에디터 첨부를 확인하지 못함")
     if editor_preview():
         return True
     return report("사진/첨부 컨트롤을 찾지 못했거나 파일 첨부 확인 실패")
@@ -817,7 +844,12 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
     today = datetime.now().strftime("%Y-%m-%d")
     # Search by the exact member ID. The default attendance page only renders
     # a short first page of users, so scanning it can miss an already-attended account.
+    selected_day = datetime.strptime(today, "%Y-%m-%d")
+    # The search endpoint can otherwise return a member's older attendance
+    # records while the calendar widget still displays today's date. Pin the
+    # server-side query to the exact day as well as the exact member ID.
     attendance_url = LINFREE_ATTENDANCE_SEARCH_URL + "?" + urlencode({
+        "year": selected_day.year, "month": selected_day.month, "day": selected_day.day,
         "sca": "", "sfl": "mb_id,1", "stx": username
     })
     page.goto(attendance_url, wait_until="domcontentloaded", timeout=30000)
