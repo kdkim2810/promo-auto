@@ -35,6 +35,28 @@ APP_DIR = Path(os.environ.get("PROMO_AUTO_DATA_DIR") or (Path(os.environ.get("LO
 PROFILE = APP_DIR / "browser-profile"
 EDGE_PROFILE = APP_DIR / "edge-session"
 LOG = APP_DIR / "promo-auto.log"
+DEFAULT_IMAGE_PATH = Path.home() / "Desktop" / "game" / "gs.jpg"
+
+
+def load_image_setting(settings_path, default_path=""):
+    """Load the last user-selected promo image without failing on damaged settings."""
+    try:
+        data = json.loads(Path(settings_path).read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("image_path"), str):
+            return data["image_path"]
+    except (OSError, ValueError, TypeError):
+        pass
+    return str(default_path or "")
+
+
+def save_image_setting(settings_path, image_path):
+    """Atomically persist the selected image path across app updates/restarts."""
+    target = Path(settings_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix(target.suffix + ".tmp")
+    payload = {"schema": 1, "image_path": str(Path(image_path).expanduser().resolve())}
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temporary, target)
 
 
 class PromoAuto:
@@ -45,12 +67,20 @@ class PromoAuto:
         root.minsize(1050, 620)
         root.protocol("WM_DELETE_WINDOW", self.close_app)
         APP_DIR.mkdir(parents=True, exist_ok=True)
+        self.settings_path = APP_DIR / "settings.json"
+        self.image_path = load_image_setting(self.settings_path, str(DEFAULT_IMAGE_PATH))
 
         ttk.Label(root, text="Promo Auto", font=("맑은 고딕", 18, "bold")).pack(pady=(10, 1))
         ttk.Label(root, text=f"버전 {APP_VERSION}").pack(pady=(0, 2))
         ttk.Label(root, text="5개 게시판에 동일한 홍보글을 등록하고 결과 URL을 관리합니다.").pack(pady=(0, 8))
         self.status = tk.StringVar(value="대기 중")
         ttk.Label(root, textvariable=self.status).pack()
+
+        image_frame = ttk.Frame(root)
+        image_frame.pack(fill="x", padx=18, pady=(5, 0))
+        ttk.Button(image_frame, text="홍보 이미지 선택", command=self.choose_promo_image).pack(side="left")
+        self.image_path_var = tk.StringVar(value=self.image_path or "선택된 이미지 없음")
+        ttk.Label(image_frame, textvariable=self.image_path_var, anchor="w").pack(side="left", padx=10, fill="x", expand=True)
 
         self.tree = ttk.Treeview(root, columns=("state", "detail"), show="headings", height=8, selectmode="extended")
         self.tree.heading("state", text="사이트")
@@ -84,8 +114,8 @@ class PromoAuto:
 
         ttk.Label(
             root,
-            text="계정 정보와 로그인 세션은 이 PC에 저장됩니다. CAPTCHA·추가 인증은 브라우저에서 직접 처리하세요.\n"
-                 "등록 성공 URL은 보존되며, 실패한 사이트만 다시 등록할 수 있습니다. 등록 여부가 불명확하면 중복 방지를 위해 자동 재시도하지 않습니다.",
+            text="계정 정보는 Windows 자격 증명 관리자에 저장됩니다. 브라우저 로그인 세션은 실행 종료 시 삭제되어 매번 새로 로그인해야 합니다.\n"
+                 "홍보 이미지 선택은 자동 저장됩니다. CAPTCHA·추가 인증은 Edge에서 직접 처리하며, 게시 여부가 불명확하면 중복 방지를 위해 자동 재시도하지 않습니다.",
             foreground="#555",
             justify="center"
         ).pack(pady=(2, 12))
@@ -96,7 +126,6 @@ class PromoAuto:
         self.worker_running = False
         self.browser_ready = False
         self.closing = False
-        self.image_path = r"C:\Users\kdkim\Desktop\game\gs.jpg"
         self.results_path = APP_DIR / "post-results.json"
         self.post_results = {name: {"status": "미등록", "url": ""} for name, _ in SITES}
         try:
@@ -110,8 +139,6 @@ class PromoAuto:
                     self.set_row(name, self._result_label(name))
         except Exception:
             pass
-        self.image_path = r"C:\Users\kdkim\Desktop\game\gs.jpg"
-
     def write_log(self, text):
         try:
             APP_DIR.mkdir(parents=True, exist_ok=True)
@@ -156,12 +183,29 @@ class PromoAuto:
         failed = any(str(v.get("status", "")).startswith("실패") for v in self.post_results.values())
         self.root.after(0, lambda: self.retry_failed_btn.configure(state="normal" if self.browser_ready and failed else "disabled"))
 
+    def choose_promo_image(self):
+        selected = filedialog.askopenfilename(
+            parent=self.root,
+            title="홍보 이미지 선택",
+            filetypes=[("이미지 파일", "*.jpg *.jpeg *.png *.gif *.webp *.bmp"), ("모든 파일", "*.*")],
+        )
+        if not selected:
+            return
+        try:
+            save_image_setting(self.settings_path, selected)
+            self.image_path = str(Path(selected).resolve())
+            self.image_path_var.set(self.image_path)
+            self.write_log(f"PROMO_IMAGE_SAVED | {self.image_path}")
+            self.set_status("홍보 이미지 선택 및 저장 완료 | 다음 실행에도 유지됩니다.")
+        except Exception as exc:
+            messagebox.showerror("이미지 설정 저장 실패", str(exc), parent=self.root)
+
     def start_posting(self):
         if not self.browser_ready:
             messagebox.showinfo("브라우저 필요", "먼저 브라우저를 열어 로그인 상태를 확인하세요.")
             return
-        if not Path(self.image_path).is_file():
-            messagebox.showerror("홍보 이미지 없음", f"고정 홍보 이미지 파일을 찾을 수 없습니다.\n{self.image_path}")
+        if not self.image_path or not Path(self.image_path).is_file():
+            messagebox.showerror("홍보 이미지 없음", f"홍보 이미지 파일을 찾을 수 없습니다.\n현재 설정: {self.image_path or '없음'}\n\n먼저 [홍보 이미지 선택]에서 파일을 지정하세요.")
             return
         self.commands.put("post_all")
         self.set_status("5개 사이트 게시 준비 중...")
