@@ -626,12 +626,26 @@ class PromoAuto:
         self.edge_debug_port = None
 
     def stop_browser(self):
+        self.close_browser_btn.configure(state="disabled")
+        self.set_status("Edge 실제 프로세스 종료 중...")
+        self.stop_event.set()
         if self.worker_running:
-            self.close_browser_btn.configure(state="disabled")
-            self.set_status("Edge 종료 요청 중...")
-            self.stop_event.set()
             self.commands.put("close")
-            # Worker cleanup closes the CDP session before terminating owned processes.
+
+        # Do not wait for the Playwright worker to return to its command loop:
+        # navigation/network waits can keep that thread busy while Edge stays open.
+        # Kill only the Edge process tree owned by this isolated Promo Auto profile.
+        def terminate_owned_edge():
+            self._kill_edge_process_tree()
+            if not self.worker_running and not self.closing:
+                self.browser_ready = False
+                self.root.after(0, lambda: self.run_btn.configure(state="normal"))
+                self.root.after(0, lambda: self.post_btn.configure(state="disabled"))
+                self.root.after(0, lambda: self.selected_post_btn.configure(state="disabled"))
+                self.root.after(0, lambda: self.retry_failed_btn.configure(state="disabled"))
+                self.root.after(0, lambda: self.verify_login_btn.configure(state="disabled"))
+                self.set_status("브라우저 종료 확인됨")
+        threading.Thread(target=terminate_owned_edge, daemon=True).start()
 
     def inspect_page(self, page, name, url):
         self.set_status(f"{name} 접속 확인 중...")
