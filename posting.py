@@ -437,7 +437,8 @@ def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240, force_
         if page.is_closed():
             raise RuntimeError("인증 대기 중 브라우저가 종료되었습니다.")
         try:
-            page.wait_for_timeout(2000)
+            # Immediate operator handoff for Linfree; keep normal polling elsewhere.
+            page.wait_for_timeout(200 if prompt_after == 0 else 2000)
         except Exception:
             if page.is_closed():
                 raise RuntimeError("인증 대기 중 브라우저가 종료되었습니다.")
@@ -578,7 +579,7 @@ def _select_uami_category(page):
 
 
 def _find_image_confirm(context):
-    """Find the uploader's exact 확인 action in every live page and frame."""
+    """Locate the uploader confirmation action without depending on its image URL."""
     for target_page in list(context.pages):
         try:
             if target_page.is_closed():
@@ -586,58 +587,59 @@ def _find_image_confirm(context):
         except Exception:
             continue
         for frame in list(target_page.frames):
-            semantic = []
-            try:
-                semantic.extend([
-                    frame.get_by_role("button", name="확인", exact=True),
-                    frame.get_by_text("확인", exact=True),
-                    frame.locator('button:has-text("확인")'),
-                    frame.locator('input[type="button"],input[type="submit"],[role="button"],a')
-                ])
-            except Exception:
-                pass
-            for controls in semantic:
+            # First try accessible text and semantic controls.
+            selectors = [
+                'button', 'input[type="button"]', 'input[type="submit"]',
+                '[role="button"]', 'a', '[onclick]',
+                'img.button', 'img[role="button"]', 'img[onclick]'
+            ]
+            for selector in selectors:
                 try:
-                    for index in range(min(controls.count(), 300)):
+                    controls = frame.locator(selector)
+                    for index in range(min(controls.count(), 400)):
                         candidate = controls.nth(index)
-                        if not _visible(candidate) or not candidate.is_enabled():
+                        if not _visible(candidate):
+                            continue
+                        try:
+                            enabled = candidate.is_enabled()
+                        except Exception:
+                            enabled = True
+                        if not enabled:
                             continue
                         try:
                             label = " ".join(filter(None, [
-                                candidate.inner_text(timeout=300),
+                                candidate.inner_text(timeout=250),
                                 candidate.get_attribute("value"),
                                 candidate.get_attribute("aria-label"),
-                                candidate.get_attribute("title")
+                                candidate.get_attribute("title"),
+                                candidate.get_attribute("alt")
                             ]))
+                            label = re.sub(r"\\s+", "", label).casefold()
                         except Exception:
                             label = ""
-                        label = re.sub(r"\\s+", "", label).casefold()
                         if label == "확인":
                             return target_page, candidate
+                        # The legacy CHEditor control is an image. It has no
+                        # visible text, so accept a generic clickable image
+                        # button only inside the photo-uploader dialog.
+                        if selector.startswith("img"):
+                            try:
+                                dialog_text = target_page.locator("body").inner_text(timeout=500) or ""
+                            except Exception:
+                                dialog_text = ""
+                            if "내 PC 사진 넣기" in dialog_text or ("사진 추가" in dialog_text and "최대" in dialog_text):
+                                return target_page, candidate
+                        # Text may live in a child span or image inside a button.
                         try:
-                            parent = candidate.locator("xpath=ancestor-or-self::button[1]")
+                            parent = candidate.locator("xpath=ancestor-or-self::*[self::button or self::a or @role='button' or @onclick][1]")
                             if parent.count() and _visible(parent) and parent.is_enabled():
-                                parent_label = re.sub(r"\\s+", "", parent.inner_text(timeout=300) or "").casefold()
+                                parent_label = re.sub(r"\\s+", "", parent.inner_text(timeout=250) or "").casefold()
                                 if parent_label == "확인":
                                     return target_page, parent
                         except Exception:
                             pass
                 except Exception:
                     continue
-            try:
-                controls = frame.locator('button,input[type="button"],input[type="submit"],[role="button"],a')
-                for index in range(min(controls.count(), 400)):
-                    candidate = controls.nth(index)
-                    if not _visible(candidate) or not candidate.is_enabled():
-                        continue
-                    label = candidate.evaluate("""el => (
-                        el.innerText || el.value || el.getAttribute('aria-label') ||
-                        el.getAttribute('title') || el.textContent || ''
-                    ).replace(/\\s+/g, '')""")
-                    if str(label).casefold() == "확인":
-                        return target_page, candidate
-            except Exception:
-                pass
     return None, None
 
 def _attach_image(page, image_path, site, log=None):
