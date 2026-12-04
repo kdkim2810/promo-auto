@@ -26,23 +26,10 @@ jobs:
           pip install -r requirements-desktop.txt
       - name: Build standalone executable
         run: pyinstaller --noconfirm --clean --onefile --windowed --name promo-auto desktop_app.py
-      - name: Package download
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path package | Out-Null
-          Copy-Item dist/promo-auto.exe package/
-          @'
-          Promo Auto
-          1. promo-auto.exe를 실행합니다.
-          2. 접속 테스트 시작을 누릅니다.
-          3. 열린 Edge/Chrome에서 필요한 로그인 또는 인증을 직접 진행합니다.
-          4. 접속 결과와 로그는 %LOCALAPPDATA%\PromoAuto 에 저장됩니다.
-          브라우저 세션은 이 PC에 보관되며 저장소로 전송되지 않습니다.
-          현재 버전은 5개 사이트 홈페이지 접속 확인용입니다. 실제 게시글 등록 기능은 아직 포함되지 않습니다.
-          '@ | Set-Content -Encoding UTF8 package/README.txt
-          Compress-Archive -Path package/* -DestinationPath promo-auto-windows.zip -Force
-      - uses: actions/upload-artifact@v4
+      - name: Upload executable only
+        uses: actions/upload-artifact@v4
         with:
-          name: promo-auto-windows
-          path: promo-auto-windows.zip
+          name: promo-auto.exe
+          path: dist/promo-auto.exe
+          if-no-files-found: error
           retention-days: 30
