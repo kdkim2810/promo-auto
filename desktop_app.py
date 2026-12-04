@@ -182,28 +182,96 @@ class PromoAuto:
         return answer["ok"]
 
     def uami_greeting_checkpoint(self, page):
-        # Mandatory UAMI homepage chat step. Do not infer completion from brittle page text.
+        # Send the three required greetings through the left-side chat widget.
         page.goto("https://uami7.net/", wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(1800)
+        page.wait_for_timeout(3500)
         self.close_site_popups(page)
-        event = threading.Event()
-        answer = {"ok": False}
-        def ask():
-            answer["ok"] = messagebox.askokcancel(
-                "UAMI7 사전 조건",
-                "UAMI7 메인 화면 좌측 채팅방에서 인사 메시지를 3회 직접 전송하세요.\n"
-                "3회 전송을 마친 뒤 확인을 누르면 게시판으로 이동합니다.\n"
-                "이 단계는 매번 확인합니다. 채팅 메시지는 자동 전송하지 않습니다."
-            )
-            event.set()
-        self.root.after(0, ask)
-        event.wait()
-        if not answer["ok"]:
-            raise RuntimeError("UAMI7 채팅 인사 3회 단계가 취소되었습니다.")
-        if page.is_closed():
-            raise RuntimeError("UAMI7 인사 단계에서 브라우저가 종료되었습니다.")
-        page.wait_for_timeout(1200)
-        self.write_log("UAMI7: 메인 화면 좌측 채팅 3회 완료 사용자 확인")
+        messages = ("안녕하세요!", "반갑습니다.", "좋은 하루 보내세요!")
+        finder = r"""() => {
+            const visible = el => {
+                if (!el || !el.getClientRects().length) return false;
+                const s = getComputedStyle(el);
+                return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity || 1) > 0;
+            };
+            const path = el => {
+                const parts = [];
+                let node = el;
+                while (node && node.nodeType === 1 && parts.length < 8) {
+                    if (node.id) { parts.unshift('#' + CSS.escape(node.id)); break; }
+                    let n = 1, sib = node;
+                    while ((sib = sib.previousElementSibling)) if (sib.tagName === node.tagName) n++;
+                    parts.unshift(node.tagName.toLowerCase() + ':nth-of-type(' + n + ')');
+                    node = node.parentElement;
+                }
+                return parts.join(' > ');
+            };
+            const candidates = Array.from(document.querySelectorAll(
+                'textarea,input:not([type]),input[type="text"],[contenteditable="true"],[role="textbox"]'
+            ));
+            for (const el of candidates) {
+                if (!visible(el) || el.disabled || el.readOnly) continue;
+                const rect = el.getBoundingClientRect();
+                if (rect.left > innerWidth * 0.55 || rect.width > innerWidth * 0.7) continue;
+                const hint = ((el.getAttribute('placeholder') || '') + ' ' +
+                    (el.getAttribute('aria-label') || '') + ' ' +
+                    (el.getAttribute('title') || '')).toLowerCase();
+                let parent = el.parentElement, container = null;
+                for (let depth = 0; parent && depth < 9; depth++, parent = parent.parentElement) {
+                    const meta = ((parent.id || '') + ' ' + (parent.className || '') + ' ' +
+                        (parent.getAttribute('aria-label') || '')).toString().toLowerCase();
+                    if (/(chat|talk|message|messenger|msg|채팅|대화)/i.test(meta) ||
+                        /(chat|message|채팅|대화)/i.test(hint)) { container = parent; break; }
+                }
+                if (!container || !visible(container)) continue;
+                const buttons = Array.from(container.querySelectorAll(
+                    'button,a,[role="button"],input[type="button"],input[type="submit"]'
+                ));
+                const send = buttons.find(b => visible(b) &&
+                    /(전송|보내기|send|입력|등록)/i.test(
+                        ((b.innerText || '') + ' ' + (b.value || '') + ' ' +
+                         (b.getAttribute('aria-label') || '') + ' ' + (b.title || '')).trim()
+                    ));
+                return {
+                    input: path(el), container: path(container),
+                    send: send ? path(send) : null,
+                    hint, tag: el.tagName.toLowerCase()
+                };
+            }
+            return null;
+        }"""
+        for index, message in enumerate(messages, 1):
+            target = None
+            target_frame = None
+            for frame in page.frames:
+                try:
+                    found = frame.evaluate(finder)
+                    if found:
+                        target, target_frame = found, frame
+                        break
+                except Exception:
+                    continue
+            if not target:
+                raise RuntimeError("UAMI7: 좌측 채팅 입력란을 자동으로 찾지 못했습니다. 채팅 UI 구조를 확인해야 게시할 수 있습니다.")
+            field = target_frame.locator(target["input"]).first
+            if not field.count() or not field.is_visible() or not field.is_editable():
+                raise RuntimeError("UAMI7: 채팅 입력란을 찾았지만 입력할 수 없는 상태입니다.")
+            field.fill(message, timeout=5000)
+            if target.get("send"):
+                send = target_frame.locator(target["send"]).first
+                if not send.count() or not send.is_visible() or not send.is_enabled():
+                    raise RuntimeError("UAMI7: 채팅 전송 버튼을 찾았지만 사용할 수 없습니다.")
+                send.click(timeout=5000)
+            else:
+                field.press("Enter", timeout=5000)
+            page.wait_for_timeout(1600)
+            try:
+                container_text = target_frame.locator(target["container"]).inner_text(timeout=2000)
+            except Exception:
+                container_text = ""
+            if message not in container_text:
+                raise RuntimeError(f"UAMI7: 채팅 {index}/3회 전송 여부를 화면에서 확인하지 못했습니다. 게시판 이동을 중단합니다.")
+            self.write_log(f"UAMI7: 좌측 채팅 인사 {index}/3회 전송 확인")
+        self.write_log("UAMI7: 좌측 채팅 인사 3회 자동 전송 및 화면 확인 완료")
 
     def login_checkpoint(self, site, url):
         event = threading.Event()
@@ -517,7 +585,8 @@ class PromoAuto:
                 edge_args = [
                     str(executable), f"--remote-debugging-port={debug_port}",
                     f"--user-data-dir={EDGE_PROFILE}", "--no-first-run",
-                    "--no-default-browser-check", "--new-window", "--start-maximized",
+                    "--no-default-browser-check", "--disable-extensions", "--inprivate",
+                    "--new-window", "--start-maximized",
                     "about:blank"
                 ]
                 edge_process = subprocess.Popen(edge_args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -579,7 +648,8 @@ class PromoAuto:
                                 self._save_results()
                                 result_url = publish_one(
                                     page, name, BOARD_URLS[name], PROMO_TITLE, PROMO_BODY,
-                                    self.image_path, self.captcha_checkpoint, self.write_log
+                                    self.image_path, self.captcha_checkpoint, self.write_log,
+                                    account_username=keyring.get_password("PromoAuto", f"{name}:username")
                                 )
                                 self.post_results[name] = {"status": "게시 성공", "url": result_url}
                             except Exception as exc:
