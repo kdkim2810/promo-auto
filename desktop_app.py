@@ -206,7 +206,7 @@ class PromoAuto:
                 return parts.join(' > ');
             };
             const candidates = Array.from(document.querySelectorAll(
-                'textarea,input:not([type]),input[type="text"],[contenteditable="true"],[role="textbox"]'
+                'textarea,input:not([type]),input[type="text"],input[type="search"],[contenteditable="true"],[role="textbox"]'
             ));
             for (const el of candidates) {
                 if (!visible(el) || el.disabled || el.readOnly) continue;
@@ -219,8 +219,8 @@ class PromoAuto:
                 for (let depth = 0; parent && depth < 9; depth++, parent = parent.parentElement) {
                     const meta = ((parent.id || '') + ' ' + (parent.className || '') + ' ' +
                         (parent.getAttribute('aria-label') || '')).toString().toLowerCase();
-                    if (/(chat|talk|message|messenger|msg|채팅|대화)/i.test(meta) ||
-                        /(chat|message|채팅|대화)/i.test(hint)) { container = parent; break; }
+                    if (/(chat|talk|message|messenger|msg|채팅|대화|메시지)/i.test(meta) ||
+                        /(chat|message|채팅|대화|메시지)/i.test(hint)) { container = parent; break; }
                 }
                 if (!container || !visible(container)) continue;
                 const buttons = Array.from(container.querySelectorAll(
