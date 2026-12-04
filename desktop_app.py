@@ -296,13 +296,14 @@ class PromoAuto:
                 document.querySelector('main[class~="chat"]') ||
                 document.querySelector('[class~="chat"]');
             const candidates = Array.from((chatRoot || document).querySelectorAll(
-                'textarea,input:not([type]),input[type="text"],input[type="search"],' +
+                'textarea,input:not([type="hidden"]):not([type="password"]):not([type="submit"]):not([type="button"]),' +
                 '[contenteditable="true"],[role="textbox"],[data-placeholder]'
             ));
             for (const el of candidates) {
                 if (!visible(el) || el.disabled || el.readOnly) continue;
                 const rect = el.getBoundingClientRect();
-                if (rect.left > innerWidth * 0.58 || rect.width > innerWidth * 0.72) continue;
+                // main.chat descendants are authoritative; iframe geometry may differ.
+                if (!chatRoot && (rect.left > innerWidth * 0.58 || rect.width > innerWidth * 0.72)) continue;
                 const hint = ((el.getAttribute('placeholder') || '') + ' ' +
                     (el.getAttribute('aria-label') || '') + ' ' +
                     (el.getAttribute('title') || '') + ' ' +
@@ -360,7 +361,16 @@ class PromoAuto:
             frame_info = []
             for frame in page.frames:
                 try:
-                    frame_info.append({"url": frame.url, "chat": frame.locator("main.chat").count()})
+                    frame_info.append({
+                        "url": frame.url,
+                        "chat": frame.locator("main.chat, main[class~='chat']").count(),
+                        "text_inputs": frame.locator(
+                            "textarea,input:not([type='hidden']):not([type='password']):not([type='submit']):not([type='button']),[contenteditable='true'],[role='textbox']"
+                        ).count(),
+                        "visible_inputs": frame.locator(
+                            "textarea:visible,input:visible:not([type='hidden']):not([type='password']):not([type='submit']):not([type='button']),[contenteditable='true']:visible,[role='textbox']:visible"
+                        ).count()
+                    })
                 except Exception:
                     pass
             self.write_log("UAMI7_CHAT_DIAGNOSTIC | " + json.dumps(frame_info, ensure_ascii=False))
