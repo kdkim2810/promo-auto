@@ -26,6 +26,7 @@ class PromoAuto:
     def __init__(self, root):
         self.root = root
         root.title("Promo Auto - 접속 및 로그인 테스트")
+        # Promo Auto 1.0.4: local credential vault, form login and popup cleanup.
         root.geometry("820x610")
         root.minsize(740, 560)
         root.protocol("WM_DELETE_WINDOW", self.close_app)
