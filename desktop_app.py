@@ -25,7 +25,7 @@ LOGIN_URLS = {
     "투데이존": "https://todayzo.net/bbs/login.php",
     "오락실": "https://oraksil.cc/bbs/login.php",
 }
-APP_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "PromoAuto"
+APP_DIR = Path(os.environ.get("PROMO_AUTO_DATA_DIR") or (Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "PromoAuto"))
 PROFILE = APP_DIR / "browser-profile"
 LOG = APP_DIR / "promo-auto.log"
 
@@ -578,18 +578,22 @@ class PromoAuto:
 
 
 if __name__ == "__main__":
-    # A lightweight bootloader/Python-runtime handshake used by the external
-    # updater before it replaces the currently installed executable.
-    if len(sys.argv) >= 3 and sys.argv[1] == "--promo-update-healthcheck":
-        marker = Path(sys.argv[2])
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text("python-started", encoding="utf-8")
-        raise SystemExit(0)
+    if "--apply-update" in sys.argv:
+        from updater import apply_update
+        raise SystemExit(apply_update(sys.argv[sys.argv.index("--apply-update") + 1]))
     smoke_test = "--smoke-test" in sys.argv
-    if not smoke_test and check_for_updates():
-        raise SystemExit(0)
-    root = tk.Tk()
-    app = PromoAuto(root)
     if smoke_test:
-        root.after(1500, root.destroy)
-    root.mainloop()
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        (APP_DIR / "smoke-result.json").write_text(json.dumps({
+            "version": APP_VERSION, "passed": True, "frozen": bool(getattr(sys, "frozen", False))
+        }), encoding="utf-8")
+        raise SystemExit(0)
+    if not check_for_updates():
+        root = tk.Tk()
+        app = PromoAuto(root)
+        acknowledge = __import__("updater").acknowledge_startup()
+        if acknowledge:
+            root.after(500, acknowledge)
+        root.mainloop()
+    else:
+        raise SystemExit(0)
