@@ -445,7 +445,7 @@ def _attach_image(page, image_path, site):
                               'input[name="wr_subject"], input#wr_subject, input[name="subject"], input[name="title"]'
                             );
                             return !!form && (!!(title && form.contains(title)) ||
-                                /write_update\\.php/i.test(form.action || ''));
+                                /write_update\.php/i.test(form.action || ''));
                         }""")
                     except Exception:
                         belongs = False
