@@ -412,6 +412,22 @@ class ManualCaptchaHandoffTests(unittest.TestCase):
         self.assertEqual(len(checkpoint_calls), 1)
         self.assertIn(1200, page.waits)
 
+    def test_linfree_handoff_is_prompted_without_long_initial_wait(self):
+        page = ManualCaptchaPage()
+        checkpoint_calls = []
+        def checkpoint(site, stage, url):
+            checkpoint_calls.append((site, stage, url))
+            return True
+
+        with patch("posting.time.monotonic", side_effect=[0, 0.1]):
+            posting._human_checkpoint(
+                page, checkpoint, "린프리", "등록 전 보안문자 입력",
+                timeout_seconds=240, force_manual=True, prompt_after_seconds=0
+            )
+
+        self.assertEqual(len(checkpoint_calls), 1)
+        self.assertEqual(page.waits[0], 200)
+        self.assertIn(1200, page.waits)
 
 
 
