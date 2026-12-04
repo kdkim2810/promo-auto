@@ -310,7 +310,7 @@ def _verify_post(page, title, board_url, timeout_seconds=12):
         if page.is_closed():
             return None
         current = page.url
-        if re.search(r"(wr_id=\\d+|/\\d+/?$)", current) and current.rstrip("/") != board_url.rstrip("/"):
+        if re.search(r"(wr_id=\d+|/\d+/?$)", current) and current.rstrip("/") != board_url.rstrip("/"):
             try:
                 body = page.locator("body").inner_text(timeout=1500)
                 if title in body:
@@ -479,36 +479,47 @@ def _attach_image(page, image_path, site):
 
 def _linfree_attendance(page, username, log, wait_seconds=75):
     if not username or not username.strip():
-        raise RuntimeError("린프리: 출석 확인에 필요한 계정 아이디가 저장되어 있지 않습니다. 계정 설정을 확인하세요.")
+        raise RuntimeError("린프리: 출석 확인에 필요한 계정 아이디가 저장되어 있지 않습니다. 계정 설정에서 아이디를 확인하세요.")
     username = username.strip()
+    today = datetime.now().strftime("%Y-%m-%d")
     page.goto(LINFREE_ATTENDANCE_URL, wait_until="domcontentloaded", timeout=30000)
-    page.wait_for_timeout(1200)
+    page.wait_for_timeout(1000)
+
+    # The live board exposes its selected day as #selectdate. Never infer that
+    # an old attendance list belongs to today.
+    date_field = page.locator("#selectdate").first
+    if not date_field.count():
+        raise RuntimeError("린프리: 출석부 날짜 표시(#selectdate)를 찾지 못했습니다.")
+    board_date = (date_field.get_attribute("value") or "").strip()
+    if board_date != today:
+        raise RuntimeError(f"린프리: 출석부 날짜가 오늘({today})과 다릅니다({board_date or '날짜 없음'}). 출석 여부를 안전하게 판별할 수 없습니다.")
 
     def has_today_attendance():
-        links = page.locator('a[href*="/bbs/profile.php?mb_id="]')
-        for i in range(min(links.count(), 250)):
+        links = page.locator('a[href*="profile.php?mb_id="]')
+        for i in range(min(links.count(), 500)):
             item = links.nth(i)
             try:
                 href = item.get_attribute("href") or ""
-                query = parse_qs(urlparse(href).query)
-                member_id = (query.get("mb_id") or [""])[0]
+                member_id = (parse_qs(urlparse(href).query).get("mb_id") or [""])[0]
                 if member_id.casefold() != username.casefold():
                     continue
-                row = item.locator("xpath=ancestor::div[contains(@class,'attend_info_box')][1]")
-                text = (row.inner_text(timeout=1500) or "").replace("\n", " ")
-                if "지급 완료" in text and re.search(r"100\s*P", text, re.I):
+                row = item.locator(
+                    "xpath=ancestor::div[contains(concat(' ',normalize-space(@class),' '),' attend_info_box ')][1]"
+                )
+                row_text = re.sub(r"\\s+", " ", row.inner_text(timeout=1500) or "")
+                if "지급 완료" in row_text and re.search(r"100\\s*P", row_text, re.I):
                     return True
             except Exception:
                 continue
         return False
 
-    already_attended = has_today_attendance()
-    if already_attended:
-        log("린프리: 오늘 출석 및 100P 지급 내역 확인됨")
+    if has_today_attendance():
+        log("린프리: 오늘 날짜의 계정별 출석 및 100P 지급 내역 확인됨")
     else:
-        button = page.locator("#btn_submit")
+        form = page.locator('form#fwrite[action*="write_update.php"]')
+        button = form.locator("#btn_submit").first if form.count() else page.locator("#btn_submit").first
         if not _visible(button) or not button.is_enabled():
-            raise RuntimeError("린프리: 출석부의 '출석' 버튼을 찾지 못했거나 비활성 상태입니다.")
+            raise RuntimeError("린프리: 출석부의 '출석' 버튼을 찾지 못했거나 비활성 상태입니다. 로그인 및 중복 출석 여부를 확인하세요.")
         try:
             with page.expect_response(
                 lambda response: "write_update.php" in response.url and response.request.method == "POST",
@@ -521,32 +532,27 @@ def _linfree_attendance(page, username, log, wait_seconds=75):
         except Exception as exc:
             if "HTTP 오류" in str(exc):
                 raise
-            # Some versions return a JavaScript alert/redirect without a normal
-            # Playwright response event; the account-specific attendance row
-            # remains the source of truth.
-            log(f"린프리: 출석 응답 대기 후 페이지 상태 재확인 ({str(exc)[:100]})")
+            log(f"린프리: 출석 응답을 다시 조회합니다 ({str(exc)[:100]})")
 
         try:
             page.wait_for_load_state("domcontentloaded", timeout=10000)
         except Exception:
             pass
-        page.wait_for_timeout(1800)
-        if not has_today_attendance():
-            page.goto(LINFREE_ATTENDANCE_URL, wait_until="domcontentloaded", timeout=30000)
-            page.wait_for_timeout(1200)
-        if not has_today_attendance():
-            raise RuntimeError("린프리: 출석 버튼을 눌렀지만 계정의 오늘 출석 및 100P 지급 내역을 확인하지 못했습니다. 게시글 작성은 중단합니다.")
+        page.goto(LINFREE_ATTENDANCE_URL, wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(1200)
+        date_field = page.locator("#selectdate").first
+        board_date = (date_field.get_attribute("value") or "").strip() if date_field.count() else ""
+        if board_date != today or not has_today_attendance():
+            raise RuntimeError("린프리: 출석 버튼을 눌렀지만 오늘 날짜의 본인 계정 및 100P 지급 내역을 확인하지 못했습니다. 중복 출석/포인트 오류 방지를 위해 게시를 중단합니다.")
+        log("린프리: 오늘 출석 및 본인 계정 100P 지급 확인")
 
-    log(f"린프리: 오늘 출석 확인. 게시글 전 포인트 반영 대기 {wait_seconds}초 시작")
-    remaining = wait_seconds
-    while remaining > 0:
+    log(f"린프리: 출석 확인 완료. 포인트 반영 대기 {wait_seconds}초 시작")
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
         if page.is_closed():
-            raise RuntimeError("린프리: 출석 후 대기 중 브라우저가 종료되었습니다.")
-        interval = min(5, remaining)
-        page.wait_for_timeout(interval * 1000)
-        remaining -= interval
-    log("린프리: 출석 후 대기 완료. 게시글 작성 진행")
-
+            raise RuntimeError("린프리: 출석 후 포인트 반영 대기 중 브라우저가 종료되었습니다.")
+        page.wait_for_timeout(min(5, max(1, int((deadline - time.monotonic()) * 1000 / 1000))) * 1000)
+    log("린프리: 출석 후 75초 포인트 반영 대기 완료. 게시글 작성 진행")
 
 def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None):
     if site == "린프리":
