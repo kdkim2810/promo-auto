@@ -92,6 +92,7 @@ class PromoAuto:
 
         self.commands = queue.Queue()
         self.log_lock = threading.Lock()
+        self.stop_event = threading.Event()
         self.worker_running = False
         self.browser_ready = False
         self.closing = False
@@ -130,6 +131,7 @@ class PromoAuto:
     def start(self):
         if self.worker_running:
             return
+        self.stop_event.clear()
         self.worker_running = True
         self.run_btn.configure(state="disabled")
         threading.Thread(target=self.browser_worker, daemon=True).start()
@@ -201,7 +203,9 @@ class PromoAuto:
             )
             event.set()
         self.root.after(0, ask)
-        event.wait()
+        while not event.wait(0.25):
+            if self.stop_event.is_set():
+                return False
         return answer["ok"]
 
     def uami_greeting_checkpoint(self, page):
@@ -275,6 +279,8 @@ class PromoAuto:
             return null;
         }"""
         for index, message in enumerate(messages, 1):
+            if self.stop_event.is_set():
+                raise RuntimeError("UAMI7 채팅 단계가 사용자 요청으로 취소되었습니다.")
             target = None
             target_frame = None
             for frame in page.frames:
@@ -308,6 +314,8 @@ class PromoAuto:
             delivered = False
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
+                if self.stop_event.is_set():
+                    raise RuntimeError("UAMI7 채팅 전송이 사용자 요청으로 취소되었습니다.")
                 try:
                     container = target_frame.locator(target["container"])
                     text = container.inner_text(timeout=1200) or ""
@@ -339,7 +347,9 @@ class PromoAuto:
             )
             event.set()
         self.root.after(0, ask)
-        event.wait()
+        while not event.wait(0.25):
+            if self.stop_event.is_set():
+                return False
         return answer["ok"]
 
     def ensure_site_login(self, page, name, home_url):
