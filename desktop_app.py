@@ -17,6 +17,12 @@ SITES = [
     ("투데이존", "https://todayzo.net/"),
     ("오락실", "https://oraksil.cc/"),
 ]
+LOGIN_URLS = {
+    "프리베네": "https://freebene.com/bbs/login.php",
+    "린프리": "https://linfree.net/bbs/login.php",
+    "투데이존": "https://todayzo.net/bbs/login.php",
+    "오락실": "https://oraksil.cc/bbs/login.php",
+}
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "PromoAuto"
 PROFILE = APP_DIR / "browser-profile"
 LOG = APP_DIR / "promo-auto.log"
@@ -240,65 +246,95 @@ class PromoAuto:
         except Exception:
             pass
 
-    def auto_login(self, page, name):
+    def auto_login(self, page, name, home_url):
         username = keyring.get_password("PromoAuto", f"{name}:username")
         password = keyring.get_password("PromoAuto", f"{name}:password")
         if not username or not password:
             return "계정 미등록(수동 로그인 가능)"
         try:
-            page.wait_for_timeout(1000)
-            password_field = page.locator('input[type="password"]:visible').first
-            if password_field.count() == 0:
-                login_links = page.locator('a:visible, button:visible')
-                for i in range(min(login_links.count(), 40)):
-                    item = login_links.nth(i)
-                    label = ((item.inner_text() or "") + " " + (item.get_attribute("aria-label") or "")).strip().lower()
-                    href = (item.get_attribute("href") or "").lower()
-                    if any(word in label for word in ("로그인", "login", "sign in")) or "login" in href:
-                        try:
-                            item.click(timeout=1500)
-                            page.wait_for_timeout(1800)
-                            break
-                        except Exception:
-                            continue
-                password_field = page.locator('input[type="password"]:visible').first
-            if password_field.count() == 0:
-                return "로그인 화면 자동 탐색 실패(사이트별 로그인 링크 확인 필요)"
-            candidates = page.locator('input:visible:not([type="password"]):not([type="hidden"]):not([type="submit"])')
-            user_field = None
-            for i in range(min(candidates.count(), 12)):
-                item = candidates.nth(i)
-                typ = (item.get_attribute("type") or "text").lower()
-                name_attr = (item.get_attribute("name") or "").lower()
-                placeholder = (item.get_attribute("placeholder") or "").lower()
-                ident = " ".join([typ, name_attr, placeholder])
-                if typ in ("text", "email", "tel") or any(k in ident for k in ("user", "login", "id", "email", "아이디")):
-                    user_field = item
-                    break
-            if user_field is None:
-                return "아이디 입력란 자동 탐색 실패"
-            user_field.fill(username)
-            password_field.fill(password)
-            submit = page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first
-            if submit.count():
-                submit.click()
+            login_url = LOGIN_URLS.get(name)
+            if login_url:
+                page.goto(login_url, wait_until="domcontentloaded", timeout=30000)
             else:
-                buttons = page.locator('button:visible, a:visible')
-                clicked = False
-                for i in range(min(buttons.count(), 30)):
-                    item = buttons.nth(i)
-                    label = ((item.inner_text() or "") + " " + (item.get_attribute("aria-label") or "")).strip().lower()
-                    if any(word in label for word in ("로그인", "login", "sign in")):
-                        item.click()
-                        clicked = True
-                        break
-                if not clicked:
-                    return "로그인 버튼 자동 탐색 실패(입력만 완료)"
-            page.wait_for_timeout(2500)
+                page.goto(home_url, wait_until="domcontentloaded", timeout=30000)
+                page.wait_for_timeout(800)
+                if page.locator('input[type="password"]:visible').count() == 0:
+                    links = page.locator('a:visible')
+                    for i in range(min(links.count(), 80)):
+                        item = links.nth(i)
+                        label = ((item.inner_text() or "") + " " + (item.get_attribute("aria-label") or "")).strip().lower()
+                        href = (item.get_attribute("href") or "").lower()
+                        if any(word in label for word in ("로그인", "login", "sign in")) or "login" in href:
+                            item.click(timeout=3000)
+                            page.wait_for_load_state("domcontentloaded", timeout=10000)
+                            break
+
+            page.wait_for_timeout(700)
+            user_selectors = [
+                'form[name="flogin"] input[name="mb_id"]:visible',
+                'form input[name="mb_id"]:visible', 'input#login_id:visible',
+                'input[name="username"]:visible', 'input[autocomplete="username"]:visible',
+                'input[type="email"]:visible',
+            ]
+            password_selectors = [
+                'form[name="flogin"] input[name="mb_password"]:visible',
+                'form input[name="mb_password"]:visible', 'input#login_pw:visible',
+                'input#mb_password:visible', 'input[type="password"]:visible',
+            ]
+            user_field = password_field = None
+            for selector in user_selectors:
+                candidate = page.locator(selector).first
+                if candidate.count():
+                    user_field = candidate
+                    break
+            for selector in password_selectors:
+                candidate = page.locator(selector).first
+                if candidate.count():
+                    password_field = candidate
+                    break
+            if user_field is None or password_field is None:
+                for frame in page.frames:
+                    if user_field is None:
+                        for selector in user_selectors:
+                            candidate = frame.locator(selector).first
+                            if candidate.count():
+                                user_field = candidate
+                                break
+                    if password_field is None:
+                        for selector in password_selectors:
+                            candidate = frame.locator(selector).first
+                            if candidate.count():
+                                password_field = candidate
+                                break
+            if user_field is None:
+                return f"아이디 입력란 탐색 실패 | {page.url}"
+            if password_field is None:
+                return f"비밀번호 입력란 탐색 실패 | {page.url}"
+
+            user_field.fill(username, timeout=5000)
+            password_field.fill(password, timeout=5000)
+            form = user_field.locator("xpath=ancestor::form[1]")
+            submit = form.locator('button[type="submit"]:visible, input[type="submit"]:visible').first
+            if submit.count():
+                submit.click(timeout=5000)
+            else:
+                form.evaluate("(form) => form.requestSubmit()")
+            try:
+                page.wait_for_load_state("domcontentloaded", timeout=10000)
+            except Exception:
+                pass
+            page.wait_for_timeout(1800)
             self.close_site_popups(page)
-            return "자동 로그인 제출 완료(성공 여부 확인 필요)"
+            body = page.locator("body").inner_text(timeout=5000).lower()
+            if any(x in body for x in ("로그아웃", "logout", "sign out")):
+                return "자동 로그인 성공 확인"
+            if any(x in body for x in ("아이디 또는 비밀번호", "비밀번호가", "로그인 정보가", "invalid password", "incorrect password")):
+                return "로그인 제출됨: 사이트에서 계정정보 거부"
+            if page.locator('input[type="password"]:visible').count():
+                return "로그인 제출됨: 로그인 화면 유지(오류/추가인증 확인 필요)"
+            return "로그인 제출 완료(상태 확인 필요)"
         except Exception as exc:
-            return f"자동 로그인 실패: {str(exc)[:120]}"
+            return f"자동 로그인 실패: {str(exc)[:160]}"
 
     def inspect_login_state(self, page, name, url):
         try:
@@ -349,8 +385,6 @@ class PromoAuto:
                 )
                 page = context.pages[0] if context.pages else context.new_page()
                 page.on("dialog", lambda dialog: dialog.accept() if dialog.type == "alert" else dialog.dismiss())
-                page.on("popup", lambda popup: popup.close())
-                context.on("page", lambda new_page: new_page.close() if new_page != page else None)
                 self.browser_ready = True
                 self.root.after(0, lambda: self.retry_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="normal"))
@@ -375,9 +409,9 @@ class PromoAuto:
                         _, name, url = command
                         try:
                             page.goto(url, wait_until="domcontentloaded", timeout=30000)
-                            page.wait_for_timeout(3000)
+                            page.wait_for_timeout(500)
                             self.close_site_popups(page)
-                            auto_result = self.auto_login(page, name)
+                            auto_result = self.auto_login(page, name, url)
                             self.set_status(f"{name}: {auto_result}")
                             self.write_log(f"{name} | LOGIN_PAGE_OPENED | {url} | {auto_result}")
                         except Exception as exc:
