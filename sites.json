@@ -1,22 +1,8 @@
 [
-  {
-    "name": "프리베네",
-    "url": "https://freebene.com/"
-  },
-  {
-    "name": "UAMI7",
-    "url": "https://uami7.net/"
-  },
-  {
-    "name": "린프리",
-    "url": "https://linfree.net/"
-  },
-  {
-    "name": "투데이존",
-    "url": "https://todayzo.net/"
-  },
-  {
-    "name": "오락실",
-    "url": "https://oraksil.cc/"
-  }
+  {"name":"프리베네","url":"https://freebene.com/"},
+  {"name":"UAMI7","url":"https://uami7.net/"},
+  {"name":"린프리","url":"https://linfree.net/"},
+  {"name":"투데이존","url":"https://todayzo.net/"},
+  {"name":"오락실","url":"https://oraksil.cc/"},
+  {"name":"프리월드","url":"https://free-world.xyz/"}
 ]
