@@ -22,9 +22,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: promo-auto-desktop-build
+  cancel-in-progress: true
+
 jobs:
   build-and-publish:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
