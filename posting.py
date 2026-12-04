@@ -389,31 +389,50 @@ def _submit_button(page):
     return None
 
 
-def _verify_post(page, title, board_url, timeout_seconds=12):
+def _verify_post(page, title, board_url, timeout_seconds=18):
+    """Confirm publication from a detail URL or a matching board-list link.
+
+    Some Gnuboard skins (including Oraksil) keep the listing URL after submit
+    and render the newly-created post as a row. A board URL alone is not proof
+    of success, but a title-matched link carrying wr_id is.
+    """
     deadline = time.monotonic() + timeout_seconds
+    normalized_title = re.sub(r"\\s+", " ", title).strip()
     while time.monotonic() < deadline:
         if page.is_closed():
             return None
         current = page.url
-        if re.search(r"(wr_id=\d+|/\d+/?$)", current) and current.rstrip("/") != board_url.rstrip("/"):
-            try:
-                body = page.locator("body").inner_text(timeout=1500)
-                if title in body:
-                    return current
-            except Exception:
-                pass
         try:
-            body = page.locator("body").inner_text(timeout=1500)
-            if title in body and ("수정" in body or "삭제" in body or "작성자" in body):
-                return current
-            links = page.locator("a")
-            for i in range(min(links.count(), 350)):
+            body = re.sub(r"\\s+", " ", page.locator("body").inner_text(timeout=1500) or "")
+        except Exception:
+            body = ""
+        query = parse_qs(urlparse(current).query)
+        if query.get("wr_id") and normalized_title and normalized_title in body:
+            return current
+        # A post detail page can use path-based IDs instead of wr_id.
+        if re.search(r"/\\d+/?$", urlparse(current).path) and normalized_title and normalized_title in body:
+            return current
+        try:
+            links = page.locator('a[href*="wr_id="], a[href*="/"]')
+            for i in range(min(links.count(), 600)):
                 a = links.nth(i)
                 try:
-                    if (a.inner_text(timeout=250) or "").strip() == title:
-                        href = a.get_attribute("href")
-                        if href:
-                            return urljoin(current, href)
+                    link_text = re.sub(r"\\s+", " ", (a.inner_text(timeout=250) or "")).strip()
+                    href = a.get_attribute("href") or ""
+                    if not link_text or not href:
+                        continue
+                    if link_text != normalized_title and not (
+                        len(normalized_title) >= 18 and link_text.startswith(normalized_title[:18])
+                    ):
+                        continue
+                    absolute = urljoin(current, href)
+                    parsed = urlparse(absolute)
+                    params = parse_qs(parsed.query)
+                    same_board = not params.get("bo_table") or (
+                        params.get("bo_table", [""])[0] == parse_qs(urlparse(board_url).query).get("bo_table", [""])[0]
+                    )
+                    if same_board and (params.get("wr_id") or re.search(r"/\\d+/?$", parsed.path)):
+                        return absolute
                 except Exception:
                     continue
         except Exception:
@@ -591,6 +610,14 @@ def _attach_image(page, image_path, site):
     # Click the editor's own photo/file toolbar control first. Do not navigate
     # to a photo board or any unrelated site page as a fallback.
     selectors = [
+        # CHEditor5 controls are often divs with semantic name/title attributes,
+        # not buttons. Prefer those stable semantics over version-specific CSS.
+        '[name="Image"]', '[name*="Image"]', '[title*="내 PC 사진"]',
+        '[title*="사진 넣기"]', '[aria-label*="사진"]',
+        '[data-command*="image" i]', '[data-action*="image" i]',
+        '[class*="cheditor"] [name="Image"]',
+        '[class*="cheditor"] [title*="사진"]',
+        '[title*="사진"]', '[aria-label*="첨부"]',
         'button[title="사진"]', 'a[title="사진"]', '[role="button"][title="사진"]',
         'button[aria-label="사진"]', 'a[aria-label="사진"]',
         'button[title*="사진"]', 'a[title*="사진"]',
@@ -616,11 +643,14 @@ def _attach_image(page, image_path, site):
                     if not _visible(item):
                         continue
                     label = " ".join(filter(None, (
-                        item.inner_text(), item.get_attribute("title"),
-                        item.get_attribute("aria-label"), item.get_attribute("value")
+                        item.inner_text(), item.get_attribute("name"),
+                        item.get_attribute("title"), item.get_attribute("aria-label"),
+                        item.get_attribute("value"), item.get_attribute("data-command"),
+                        item.get_attribute("data-action"), item.get_attribute("class")
                     ))).strip().casefold()
                     if label and not any(word in label for word in (
-                        "사진", "이미지", "첨부파일", "파일첨부", "첨부"
+                        "사진", "이미지", "image", "picture", "photo",
+                        "첨부파일", "파일첨부", "첨부"
                     )):
                         continue
                     try:
@@ -664,7 +694,7 @@ def _attach_image(page, image_path, site):
         f"{site}: 게시글 편집기의 사진/첨부파일 버튼을 눌렀지만 파일이 게시글 폼 또는 편집기 미리보기에 들어간 것을 확인하지 못했습니다. 이미지 없이 게시하지 않습니다."
     )
 
-def _linfree_attendance(page, username, log, wait_seconds=75, cancel_event=None):
+def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None):
     if not username or not username.strip():
         raise RuntimeError("린프리: 출석 확인에 필요한 계정 아이디가 저장되어 있지 않습니다. 계정 설정에서 아이디를 확인하세요.")
     username = username.strip()
@@ -751,7 +781,7 @@ def _linfree_attendance(page, username, log, wait_seconds=75, cancel_event=None)
 def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None):
     original_page = page
     if site == "린프리":
-        _linfree_attendance(page, account_username, log, wait_seconds=75, cancel_event=cancel_event)
+        _linfree_attendance(page, account_username, log, wait_seconds=60, cancel_event=cancel_event)
     if site == "오락실":
         # Hide known ad overlays, but preserve same-origin popup windows because
         # the editor's photo/file button may open its uploader in a popup.
