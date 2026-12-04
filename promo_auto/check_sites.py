@@ -1,4 +1,4 @@
-import json, os, re, sys
+import json, os, re, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 from playwright.sync_api import sync_playwright
