@@ -521,82 +521,113 @@ class PromoAuto:
                 page.goto(login_url, wait_until="domcontentloaded", timeout=30000)
             else:
                 page.goto(home_url, wait_until="domcontentloaded", timeout=30000)
-                page.wait_for_timeout(800)
+                page.wait_for_timeout(700)
                 if page.locator('input[type="password"]:visible').count() == 0:
                     links = page.locator('a:visible')
-                    for i in range(min(links.count(), 80)):
+                    for i in range(min(links.count(), 100)):
                         item = links.nth(i)
-                        label = ((item.inner_text() or "") + " " + (item.get_attribute("aria-label") or "")).strip().lower()
+                        label = ((item.inner_text() or "") + " " +
+                                 (item.get_attribute("aria-label") or "")).strip().lower()
                         href = (item.get_attribute("href") or "").lower()
-                        if any(word in label for word in ("로그인", "login", "sign in")) or "login" in href:
-                            item.click(timeout=3000)
-                            page.wait_for_load_state("domcontentloaded", timeout=10000)
+                        onclick = (item.get_attribute("onclick") or "").lower()
+                        if any(word in label for word in ("로그인", "login", "sign in")) or "login" in href or "login" in onclick:
+                            item.click(timeout=4000)
+                            page.wait_for_timeout(900)
                             break
 
-            page.wait_for_timeout(700)
+            page.wait_for_timeout(500)
             user_selectors = [
-                'form[name="flogin"] input[name="mb_id"]:visible',
-                'form input[name="mb_id"]:visible', 'input#login_id:visible',
-                'input[name="username"]:visible', 'input[autocomplete="username"]:visible',
-                'input[type="email"]:visible',
+                'input[name="mb_id"]', 'input#login_id', 'input[name="user_id"]',
+                'input[name="username"]', 'input[name="id"]',
+                'input[autocomplete="username"]', 'input[type="email"]'
             ]
             password_selectors = [
-                'form[name="flogin"] input[name="mb_password"]:visible',
-                'form input[name="mb_password"]:visible', 'input#login_pw:visible',
-                'input#mb_password:visible', 'input[type="password"]:visible',
+                'input[name="mb_password"]', 'input#login_pw', 'input#mb_password',
+                'input[name="password"]', 'input[autocomplete="current-password"]',
+                'input[type="password"]'
             ]
-            user_field = password_field = None
-            for selector in user_selectors:
-                candidate = page.locator(selector).first
-                if candidate.count():
-                    user_field = candidate
-                    break
-            for selector in password_selectors:
-                candidate = page.locator(selector).first
-                if candidate.count():
-                    password_field = candidate
-                    break
-            if user_field is None or password_field is None:
-                for frame in page.frames:
-                    if user_field is None:
-                        for selector in user_selectors:
-                            candidate = frame.locator(selector).first
-                            if candidate.count():
-                                user_field = candidate
+
+            password_field = user_field = None
+            password_frame = None
+            for frame in page.frames:
+                for selector in password_selectors:
+                    try:
+                        loc = frame.locator(selector)
+                        for i in range(min(loc.count(), 8)):
+                            candidate = loc.nth(i)
+                            if candidate.is_visible() and candidate.is_editable():
+                                password_field, password_frame = candidate, frame
                                 break
-                    if password_field is None:
-                        for selector in password_selectors:
-                            candidate = frame.locator(selector).first
-                            if candidate.count():
-                                password_field = candidate
-                                break
-            if user_field is None:
-                return f"아이디 입력란 탐색 실패 | {page.url}"
+                    except Exception:
+                        continue
+                    if password_field is not None:
+                        break
+                if password_field is not None:
+                    break
             if password_field is None:
                 return f"비밀번호 입력란 탐색 실패 | {page.url}"
 
-            user_field.fill(username, timeout=5000)
-            password_field.fill(password, timeout=5000)
-            form = user_field.locator("xpath=ancestor::form[1]")
-            submit = form.locator('button[type="submit"]:visible, input[type="submit"]:visible').first
-            if submit.count():
-                submit.click(timeout=5000)
+            try:
+                form = password_field.locator("xpath=ancestor::form[1]")
+            except Exception:
+                form = None
+            search_scope = form if form is not None and form.count() else password_frame
+            for selector in user_selectors:
+                try:
+                    loc = search_scope.locator(selector)
+                    for i in range(min(loc.count(), 8)):
+                        candidate = loc.nth(i)
+                        if candidate.is_visible() and candidate.is_editable():
+                            user_field = candidate
+                            break
+                except Exception:
+                    continue
+                if user_field is not None:
+                    break
+            if user_field is None:
+                return f"아이디 입력란 탐색 실패 | {page.url}"
+
+            user_field.fill(username, timeout=6000)
+            password_field.fill(password, timeout=6000)
+            if form is None or not form.count():
+                form = password_field.locator("xpath=ancestor::form[1]")
+            if not form.count():
+                return "로그인 폼을 찾지 못했습니다."
+            submit = form.locator(
+                'button[type="submit"]:visible, input[type="submit"]:visible, '
+                'button:has-text("로그인"):visible, input[type="button"][value*="로그인"]:visible'
+            ).first
+            if submit.count() and submit.is_enabled():
+                submit.click(timeout=6000)
             else:
-                form.evaluate("(form) => form.requestSubmit()")
+                password_field.press("Enter", timeout=5000)
             try:
                 page.wait_for_load_state("domcontentloaded", timeout=10000)
             except Exception:
                 pass
-            page.wait_for_timeout(1800)
+            try:
+                page.wait_for_load_state("networkidle", timeout=4500)
+            except Exception:
+                pass
+            page.wait_for_timeout(1000)
+            self.close_site_popups(page)
+
+            # Verify the resulting session on the site's homepage, not just on
+            # a stale login form or a transient post-login redirect.
+            page.goto(home_url, wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_timeout(900)
             self.close_site_popups(page)
             body = page.locator("body").inner_text(timeout=5000).lower()
             if any(x in body for x in ("로그아웃", "logout", "sign out")):
                 return "자동 로그인 성공 확인"
-            if any(x in body for x in ("아이디 또는 비밀번호", "비밀번호가", "로그인 정보가", "invalid password", "incorrect password")):
+            if any(x in body for x in (
+                "아이디 또는 비밀번호", "비밀번호가", "로그인 정보가",
+                "invalid password", "incorrect password"
+            )):
                 return "로그인 제출됨: 사이트에서 계정정보 거부"
             if page.locator('input[type="password"]:visible').count():
                 return "로그인 제출됨: 로그인 화면 유지(오류/추가인증 확인 필요)"
-            return "로그인 제출 완료(상태 확인 필요)"
+            return "로그인 제출 완료(홈페이지 로그인 상태 판별 불가)"
         except Exception as exc:
             return f"자동 로그인 실패: {str(exc)[:160]}"
 
