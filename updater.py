@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -122,10 +123,15 @@ def check_for_updates():
         return False
     try:
         releases = json.loads(_read_url(LATEST_RELEASE_API, timeout=8).decode("utf-8"))
-        release = next(
-            (item for item in releases if str(item.get("tag_name", "")).startswith("promo-v")),
-            None,
-        )
+        promo_releases = []
+        for item in releases:
+            tag = str(item.get("tag_name", ""))
+            version = tag.removeprefix("promo-v")
+            if tag.startswith("promo-v") and re.fullmatch(r"\\d+\\.\\d+\\.\\d+", version):
+                promo_releases.append(( _version_tuple(version), version, item))
+        if not promo_releases:
+            return False
+        _, release_version, release = max(promo_releases, key=lambda entry: entry[0])
         if not release:
             return False
         asset = next(
@@ -136,7 +142,7 @@ def check_for_updates():
             return False
         manifest = json.loads(_read_url(asset["browser_download_url"], timeout=8).decode("utf-8"))
         latest = str(manifest.get("version", "")).strip()
-        if not latest or _version_tuple(latest) <= _version_tuple(APP_VERSION):
+        if not latest or latest != release_version or _version_tuple(latest) <= _version_tuple(APP_VERSION):
             return False
 
         expected_url = f"https://github.com/{REPOSITORY}/releases/download/promo-v{latest}/promo-auto.exe"
