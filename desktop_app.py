@@ -934,7 +934,8 @@ class PromoAuto:
                                     account_username=keyring.get_password("PromoAuto", f"{name}:username"),
                                     cancel_event=self.stop_event,
                                     attendance_state_path=self.linfree_attendance_state_path,
-                                    initial_linfree_points=initial_linfree_points
+                                    initial_linfree_points=initial_linfree_points,
+                                    linfree_points_allowed=self.linfree_points_flag if name == "린프리" else None
                                 )
                                 result_url = publish_result["url"]
                                 image_attached = bool(publish_result.get("image_attached"))
