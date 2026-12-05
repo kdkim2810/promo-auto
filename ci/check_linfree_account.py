@@ -80,13 +80,14 @@ def main():
             result["login"] = True
             # The signed-in header/card is the source of truth. Require an
             # explicit label/value pair; never infer a balance from attendance.
-            result["points"] = _linfree_current_points(page)
-            if result["points"] is not None:
-                result["point_source"] = "authenticated_member_header"
-            if result["points"] is None:
+            points = _linfree_current_points(page)
+            if points is None:
                 raise RuntimeError("Login succeeded, but the visible account point balance could not be read")
 
-            result["posting_allowed"] = result["points"] >= 200
+            # Never write the exact account balance to public Actions logs or artifacts.
+            result["points_available"] = True
+            result["point_source"] = "authenticated_member_header"
+            result["posting_allowed"] = points >= 200
             result["status"] = "PASS"
             print(json.dumps(result, ensure_ascii=False, indent=2))
         finally:
