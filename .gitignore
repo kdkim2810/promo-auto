@@ -1,0 +1,59 @@
+# Secrets and local credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+credentials.local.json
+secrets.json
+secret.json
+token.json
+auth.json
+cookies.json
+*.cookie
+*.cookies
+
+# Browser profiles and authenticated sessions
+session_states/
+session-state/
+session_states_*/
+browser_data/
+browser-profile/
+browser_profiles/
+user-data-dir/
+playwright/.auth/
+.auth/
+
+# Local state, diagnostics, and logs
+logs/
+*.log
+*.log.*
+reports/
+state/
+local_state/
+*.sqlite
+*.sqlite3
+*.db
+
+# Python and test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+.venv/
+venv/
+
+# Build outputs and temporary files
+build/
+dist/
+*.spec
+*.tmp
+*.part
+.DS_Store
+Thumbs.db
