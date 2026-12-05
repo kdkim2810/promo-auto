@@ -71,6 +71,7 @@ class PromoAuto:
         self.settings_path = APP_DIR / "settings.json"
         self.linfree_attendance_state_path = APP_DIR / "linfree-attendance-state.json"
         self.image_path = load_image_setting(self.settings_path, str(DEFAULT_IMAGE_PATH))
+        self.linfree_points_flag = None
 
         ttk.Label(root, text="Promo Auto", font=("맑은 고딕", 18, "bold")).pack(pady=(10, 1))
         ttk.Label(root, text=f"버전 {APP_VERSION}").pack(pady=(0, 2))
@@ -549,12 +550,34 @@ class PromoAuto:
         if not username or not password:
             return "계정 미등록(수동 로그인 가능)"
         try:
+            # Reuse an already authenticated session if the operator logged in
+            # manually before starting the posting run.
+            page.goto(home_url, wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_timeout(500)
+            if self._login_controls(page).get("logout"):
+                return "자동 로그인 성공 확인"
+
             login_url = LOGIN_URLS.get(name)
-            if login_url:
+            if name == "린프리":
+                # Linfree may reject a direct login.php navigation. Follow the
+                # site's own homepage login link first, as a normal user would.
+                if page.locator('input[name="mb_id"]').count() == 0:
+                    links = page.locator('a[href*="/bbs/login.php"]')
+                    clicked = False
+                    for index in range(min(links.count(), 20)):
+                        link = links.nth(index)
+                        if link.is_visible():
+                            link.click(timeout=6000)
+                            clicked = True
+                            break
+                    if not clicked:
+                        page.goto(
+                            "https://linfree.net/bbs/login.php?url=https%3A%2F%2Flinfree.net%2F",
+                            wait_until="domcontentloaded", timeout=30000
+                        )
+            elif login_url:
                 page.goto(login_url, wait_until="domcontentloaded", timeout=30000)
             else:
-                page.goto(home_url, wait_until="domcontentloaded", timeout=30000)
-                page.wait_for_timeout(700)
                 if page.locator('input[type="password"]:visible').count() == 0:
                     links = page.locator('a:visible')
                     for i in range(min(links.count(), 100)):
