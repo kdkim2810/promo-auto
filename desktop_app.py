@@ -16,7 +16,7 @@ from datetime import datetime
 from playwright.sync_api import sync_playwright
 import keyring
 from updater import APP_VERSION, check_for_updates
-from posting import BOARD_URLS, PROMO_TITLE, PROMO_BODY, publish_one, PostSubmissionUncertain
+from posting import BOARD_URLS, PROMO_TITLE, PROMO_BODY, publish_one, PostSubmissionUncertain, _linfree_current_points
 
 SITES = [
     ("프리베네", "https://freebene.com/"),
@@ -874,6 +874,9 @@ class PromoAuto:
                             self._save_results()
                             try:
                                 home_url = next(url for site_name, url in SITES if site_name == name)
+                                page.goto(home_url, wait_until="domcontentloaded", timeout=45000)
+                                if not self.wait_for_site_ready(page, name):
+                                    raise RuntimeError("사이트 보안 확인이 완료되지 않았습니다.")
                                 saved_username = keyring.get_password("PromoAuto", f"{name}:username")
                                 saved_password = keyring.get_password("PromoAuto", f"{name}:password")
                                 if saved_username and saved_password:
@@ -881,10 +884,8 @@ class PromoAuto:
                                     self.write_log(f"{name} | AUTO_LOGIN | {login_result}")
                                     if login_result != "자동 로그인 성공 확인":
                                         raise RuntimeError(f"자동 로그인 확인 실패: {login_result}")
-                                else:
-                                    page.goto(home_url, wait_until="domcontentloaded", timeout=45000)
-                                if not self.wait_for_site_ready(page, name):
-                                    raise RuntimeError("사이트 보안 확인이 완료되지 않았습니다.")
+                                    if not self.wait_for_site_ready(page, name):
+                                        raise RuntimeError("로그인 후 사이트 보안 확인이 완료되지 않았습니다.")
                                 page.wait_for_timeout(500)
                                 self.close_site_popups(page)
                                 initial_linfree_points = None
