@@ -162,6 +162,7 @@ class LinfreeAttendanceTests(unittest.TestCase):
             posting._linfree_attendance(page, "testuser", logs.append, wait_seconds=75)
         self.assertEqual(page.clicked, 1)
         self.assertTrue(page.visited[0].startswith(posting.LINFREE_ATTENDANCE_SEARCH_URL + "?"))
+        self.assertIn(posting.LINFREE_ATTENDANCE_URL, page.visited)
         self.assertIn("stx=testuser", page.visited[0])
         self.assertIn("year=", page.visited[0])
         self.assertIn("month=", page.visited[0])
