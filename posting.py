@@ -180,7 +180,7 @@ def _find_write_page(page, board_url):
         if has_editor(page):
             return page
         try:
-            page_text = re.sub(r"\\s+", " ", page.locator("body").inner_text(timeout=1500) or "")
+            page_text = re.sub(r"\s+", " ", page.locator("body").inner_text(timeout=1500) or "")
         except Exception:
             page_text = ""
         login_required = (
@@ -549,15 +549,21 @@ def _submit_button(page):
     return None
 
 
-def _verify_post(page, title, board_url, timeout_seconds=18):
-    """Confirm publication from a detail URL or a matching board-list link.
-
-    Some Gnuboard skins (including Oraksil) keep the listing URL after submit
-    and render the newly-created post as a row. A board URL alone is not proof
-    of success, but a title-matched link carrying wr_id is.
-    """
+def _verify_post(page, title, board_url, timeout_seconds=30):
+    """Confirm publication from a detail URL or a title-matched board-list link."""
     deadline = time.monotonic() + timeout_seconds
     normalized_title = re.sub(r"\s+", " ", title).strip()
+
+    def matches_title(value):
+        value = re.sub(r"\s+", " ", value or "").strip()
+        if not normalized_title or not value:
+            return False
+        return (
+            normalized_title in value
+            or (len(normalized_title) >= 18 and normalized_title[:18] in value)
+            or (len(value) >= 18 and value[:18] in normalized_title)
+        )
+
     while time.monotonic() < deadline:
         if page.is_closed():
             return None
@@ -566,30 +572,42 @@ def _verify_post(page, title, board_url, timeout_seconds=18):
             body = re.sub(r"\s+", " ", page.locator("body").inner_text(timeout=1500) or "")
         except Exception:
             body = ""
+        # Some Gnuboard themes render the title in a dedicated heading that
+        # is not included reliably in body.inner_text during AJAX transitions.
+        heading_text = ""
+        for selector in ("#bo_v_title", ".bo_v_title", ".view_title", "h1", "h2"):
+            try:
+                headings = page.locator(selector)
+                for index in range(min(headings.count(), 5)):
+                    heading_text += " " + (headings.nth(index).inner_text(timeout=300) or "")
+            except Exception:
+                continue
         query = parse_qs(urlparse(current).query)
-        if query.get("wr_id") and normalized_title and normalized_title in body:
+        if query.get("wr_id") and (matches_title(body) or matches_title(heading_text)):
             return current
-        # A post detail page can use path-based IDs instead of wr_id.
-        if re.search(r"/\d+/?$", urlparse(current).path) and normalized_title and normalized_title in body:
+        if re.search(r"/\d+/?$", urlparse(current).path) and (
+            matches_title(body) or matches_title(heading_text)
+        ):
             return current
         try:
             links = page.locator('a[href*="wr_id="], a[href*="/"]')
             for i in range(min(links.count(), 600)):
                 a = links.nth(i)
                 try:
-                    link_text = re.sub(r"\s+", " ", (a.inner_text(timeout=250) or "")).strip()
+                    link_text = a.inner_text(timeout=250) or ""
                     href = a.get_attribute("href") or ""
-                    if not link_text or not href:
-                        continue
-                    if link_text != normalized_title and not (
-                        len(normalized_title) >= 18 and link_text.startswith(normalized_title[:18])
-                    ):
+                    title_attr = a.get_attribute("title") or ""
+                    aria_label = a.get_attribute("aria-label") or ""
+                    if not href or not any(matches_title(value) for value in (
+                        link_text, title_attr, aria_label
+                    )):
                         continue
                     absolute = urljoin(current, href)
                     parsed = urlparse(absolute)
                     params = parse_qs(parsed.query)
+                    board_params = parse_qs(urlparse(board_url).query)
                     same_board = not params.get("bo_table") or (
-                        params.get("bo_table", [""])[0] == parse_qs(urlparse(board_url).query).get("bo_table", [""])[0]
+                        params.get("bo_table", [""])[0] == board_params.get("bo_table", [""])[0]
                     )
                     if same_board and (params.get("wr_id") or re.search(r"/\d+/?$", parsed.path)):
                         return absolute
@@ -599,6 +617,7 @@ def _verify_post(page, title, board_url, timeout_seconds=18):
             pass
         page.wait_for_timeout(700)
     return None
+
 
 def _uploader_dialog_visible(context):
     """Detect the CHEditor photo dialog anywhere in the current browser context."""
