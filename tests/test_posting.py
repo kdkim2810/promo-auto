@@ -76,6 +76,7 @@ class FakeButton:
 
     def click(self, timeout=None):
         self.page.clicked += 1
+        self.page.clicked_url = self.page.visited[-1] if self.page.visited else None
         if self.mark_attended:
             self.page.attended = True
 
@@ -101,6 +102,7 @@ class FakePage:
         self.clock = 0.0
         self.visited = []
         self.clicked = 0
+        self.clicked_url = None
         self.button = FakeButton(self, mark_attended=mark_attended)
 
     def goto(self, url, **kwargs):
@@ -135,7 +137,7 @@ class LinfreeAttendanceTests(unittest.TestCase):
     def test_linfree_uses_one_minute_minimum_plus_small_settlement_buffer(self):
         import inspect
         signature = inspect.signature(posting._linfree_attendance)
-        self.assertEqual(signature.parameters["wait_seconds"].default, 60)
+        self.assertEqual(signature.parameters["wait_seconds"].default, 300)
         self.assertEqual(signature.parameters["settle_buffer_seconds"].default, 5)
 
     def test_missing_image_is_reported_without_blocking_post(self):
@@ -163,6 +165,7 @@ class LinfreeAttendanceTests(unittest.TestCase):
         self.assertEqual(page.clicked, 1)
         self.assertTrue(page.visited[0].startswith(posting.LINFREE_ATTENDANCE_SEARCH_URL + "?"))
         self.assertIn(posting.LINFREE_ATTENDANCE_URL, page.visited)
+        self.assertEqual(page.clicked_url, posting.LINFREE_ATTENDANCE_URL)
         self.assertIn("stx=testuser", page.visited[0])
         self.assertIn("year=", page.visited[0])
         self.assertIn("month=", page.visited[0])
