@@ -1114,11 +1114,15 @@ def _linfree_current_points(page):
     except Exception:
         return None
     normalized = re.sub(r"\s+", " ", body)
+    # Prefer the explicit member-point label. A generic "포인트" match is
+    # accepted only when it is visibly part of the signed-in account header;
+    # attendance-board labels and unrelated page content must never be mistaken
+    # for the member's spendable balance.
     patterns = (
-        # Login card in the supplied screenshot displays "포인트 0".
-        r"포인트\s*[:：]?\s*([0-9][0-9,]*)",
         r"MP\s*\(\s*Member\s*Point\s*\)\s*[:：]?\s*([0-9][0-9,]*)",
         r"Member\s*Point\s*[:：]?\s*([0-9][0-9,]*)",
+        r"(?:로그아웃|정보수정|마이페이지).{0,160}?포인트\s*[:：]?\s*([0-9][0-9,]*)",
+        r"포인트\s*[:：]?\s*([0-9][0-9,]*)(?=.{0,100}(?:로그아웃|정보수정|마이페이지))",
         r"회원\s*포인트\s*[:：]?\s*([0-9][0-9,]*)\s*P?",
     )
 
