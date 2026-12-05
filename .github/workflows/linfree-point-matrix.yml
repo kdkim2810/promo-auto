@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/linfree-point-matrix.yml"
+      - "ci/check_linfree_account.py"
   workflow_dispatch:
 
 permissions:
