@@ -1,0 +1,48 @@
+name: Linfree point-read environment matrix
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/linfree-point-matrix.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linfree-point-matrix
+  cancel-in-progress: true
+
+jobs:
+  point-read:
+    name: Read-only point check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    env:
+      LINFREE_USERNAME: ${{ secrets.LINFREE_USERNAME }}
+      LINFREE_PASSWORD: ${{ secrets.LINFREE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Playwright and Chromium
+        run: |
+          python -m pip install --upgrade pip
+          pip install playwright==1.55.0
+          python -m playwright install chromium
+      - name: Read authenticated point balance (read-only)
+        run: python ci/check_linfree_account.py
+      - name: Upload point-check result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linfree-point-check-${{ matrix.os }}
+          path: linfree-account-check.json
+          if-no-files-found: warn
+          retention-days: 3
