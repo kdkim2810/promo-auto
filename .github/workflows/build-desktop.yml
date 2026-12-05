@@ -29,7 +29,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: promo-auto-desktop-build-v2
+  group: promo-auto-desktop-build-v3
   cancel-in-progress: true
 
 jobs:
