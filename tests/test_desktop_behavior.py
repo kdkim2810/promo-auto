@@ -66,7 +66,7 @@ class DesktopBehaviorTests(unittest.TestCase):
         self.assertTrue(PromoAuto._is_access_challenge(page))
 
     def test_normal_site_page_is_not_misclassified_as_challenge(self):
-        page = FakePage("UAMI7", "로그아웃 자유게시판")
+        page = FakePage("FreeWorld", "로그아웃 자유게시판")
         self.assertFalse(PromoAuto._is_access_challenge(page))
 
     def test_double_click_copies_only_confirmed_post_url(self):
