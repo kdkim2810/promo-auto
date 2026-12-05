@@ -145,6 +145,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Publish binary-only prerelease to existing distribution repository
+        if: github.event_name != 'pull_request'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.UPDATE_RELEASE_TOKEN }}
@@ -168,6 +169,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Failed to upload release assets." }
           gh release edit $tag --repo $expectedRepo --draft=false
       - name: Verify public release downloads anonymously
+        if: github.event_name != 'pull_request'
         shell: pwsh
         run: |
           $manifest = Get-Content "dist/update.json" -Raw | ConvertFrom-Json
