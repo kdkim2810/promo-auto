@@ -68,6 +68,9 @@ class FakeButton:
     def count(self):
         return 1
 
+    def nth(self, index):
+        return self
+
     def is_visible(self):
         return True
 
