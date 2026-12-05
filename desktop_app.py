@@ -118,8 +118,8 @@ class PromoAuto:
 
         ttk.Label(
             root,
-            text="계정 정보는 Windows 자격 증명 관리자에 저장됩니다. 새 브라우저 실행 후 각 사이트에 로그인한 다음 게시를 시작하세요.\n"
-                 "홍보 이미지 선택은 자동 저장됩니다. 린프리 포인트 확인은 실제 잔액을 읽고, 상태 초기화는 프로그램 내부 기록만 지웁니다.",
+            text="계정 정보는 Windows 자격 증명 관리자에 저장됩니다. 저장된 계정은 게시 시작 시 자동 로그인하고, 미등록 계정은 브라우저에서 직접 로그인할 수 있습니다.\n"
+                 "홍보 이미지 선택은 자동 저장됩니다. 린프리 포인트는 로그인 직후 자동 판독해 게시 가능 여부를 내부 플래그로 결정합니다. 상태 초기화는 프로그램 내부 게시 기록만 지웁니다.",
             foreground="#555",
             justify="center"
         ).pack(pady=(2, 12))
@@ -222,7 +222,7 @@ class PromoAuto:
 
     def start_posting(self):
         if not self.browser_ready:
-            messagebox.showinfo("브라우저 필요", "먼저 Edge 브라우저를 여세요. 사이트 로그인은 브라우저에서 직접 진행하면 됩니다.")
+            messagebox.showinfo("브라우저 필요", "먼저 Edge 브라우저를 여세요. 저장된 계정은 게시 시작 시 자동 로그인됩니다.")
             return
         self.commands.put("post_all")
         if not self.image_path or not Path(self.image_path).is_file():
@@ -323,6 +323,7 @@ class PromoAuto:
         ):
             return
         self.post_results = {name: {"status": "미등록", "url": ""} for name, _ in SITES}
+        self.linfree_points_flag = None
         self._save_results()
         self.set_status("5개 사이트 게시 상태와 저장된 결과 URL을 초기화했습니다.")
 
