@@ -35,9 +35,34 @@ def main():
         context = browser.new_context(locale="ko-KR")
         page = context.new_page()
         try:
-            page.goto(BASE + "/bbs/login.php", wait_until="domcontentloaded", timeout=45000)
-            page.locator('input[name="mb_id"]').fill(username)
-            page.locator('input[name="mb_password"]').fill(password)
+            response = page.goto(BASE + "/", wait_until="domcontentloaded", timeout=45000)
+            page.wait_for_timeout(700)
+            login_form = page.locator('input[name="mb_id"]')
+            if login_form.count() == 0:
+                login_links = page.locator('a[href*="/bbs/login.php"]')
+                clicked = False
+                for index in range(min(login_links.count(), 20)):
+                    link = login_links.nth(index)
+                    if link.is_visible():
+                        link.click(timeout=8000)
+                        clicked = True
+                        break
+                if not clicked:
+                    page.goto(BASE + "/bbs/login.php", wait_until="domcontentloaded", timeout=45000)
+                page.wait_for_load_state("domcontentloaded", timeout=15000)
+                page.wait_for_timeout(700)
+                login_form = page.locator('input[name="mb_id"]')
+            if login_form.count() == 0:
+                try:
+                    diagnostic_body = re.sub(r"\\s+", " ", page.locator("body").inner_text(timeout=3000) or "")
+                except Exception:
+                    diagnostic_body = ""
+                raise RuntimeError(
+                    f"Login form unavailable; homepage_status={response.status if response else None}; "
+                    f"url={page.url!r}; title={page.title()!r}; body={diagnostic_body[:700]!r}"
+                )
+            login_form.fill(username, timeout=10000)
+            page.locator('input[name="mb_password"]').fill(password, timeout=10000)
             page.locator('form[name="flogin"] button[type="submit"]').click()
             page.wait_for_load_state("domcontentloaded", timeout=20000)
             page.wait_for_timeout(1800)
