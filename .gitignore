@@ -57,3 +57,7 @@ dist/
 *.part
 .DS_Store
 Thumbs.db
+
+# Generated diagnostic reports
+linfree-account-check.json
+test_results.json
