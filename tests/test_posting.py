@@ -74,6 +74,9 @@ class FakeButton:
     def is_enabled(self):
         return True
 
+    def get_attribute(self, name):
+        return None
+
     def click(self, timeout=None):
         self.page.clicked += 1
         self.page.clicked_url = self.page.visited[-1] if self.page.visited else None
@@ -119,6 +122,8 @@ class FakePage:
         return False
 
     def locator(self, selector):
+        if selector == "body":
+            return FakeBody("로그아웃")
         if selector == "#selectdate":
             return FakeDateField(self)
         if selector == 'a[href*="profile.php?mb_id="]':
@@ -546,7 +551,7 @@ class FakeOraksilRowPage(FakePostPage):
     def locator(self, selector):
         if selector == "body":
             return FakeBody("")
-        if selector == "tr":
+        if selector in ("tr", "tr, li, .list-item, .bo_tit, .wr_subject, .subject, .list-row, .item"):
             return self.rows
         if selector == 'a[href*="wr_id="], a[href*="/"]':
             return self.links
