@@ -524,5 +524,18 @@ class PostVerificationTests(unittest.TestCase):
         )
 
 
+    def test_finds_oraksil_post_when_title_is_on_row_but_not_link(self):
+        title = "상도기원 서버 홍보"
+        page = FakeOraksilRowPage([
+            FakePostRow(title, [FakePostLink("", "board.php?bo_table=etc&wr_id=513492")])
+        ])
+        self.assertEqual(
+            posting._verify_post(page, title, page.url, timeout_seconds=1),
+            "https://oraksil.cc/bbs/board.php?bo_table=etc&wr_id=513492"
+        )
+
+
+
+
 if __name__ == "__main__":
     unittest.main()
