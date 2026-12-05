@@ -130,7 +130,7 @@ class FakePage:
             return FakeLinks(self)
         if selector == 'form#fwrite[action*="write_update.php"]':
             return FakeForm(self)
-        if selector == "#btn_submit":
+        if selector in ('button#btn_submit[type="submit"]', "#btn_submit"):
             return self.button
         raise AssertionError(f"Unexpected selector: {selector}")
 
