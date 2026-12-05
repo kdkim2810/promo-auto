@@ -134,7 +134,7 @@ class FakePage:
 
 
 class LinfreeAttendanceTests(unittest.TestCase):
-    def test_linfree_uses_one_minute_minimum_plus_small_settlement_buffer(self):
+    def test_linfree_uses_five_minute_wait_plus_small_settlement_buffer(self):
         import inspect
         signature = inspect.signature(posting._linfree_attendance)
         self.assertEqual(signature.parameters["wait_seconds"].default, 300)
