@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+from posting import _linfree_current_points
 
 
 BASE = "https://linfree.net"
@@ -76,17 +77,9 @@ def main():
             result["login"] = True
             # The signed-in header/card is the source of truth. Require an
             # explicit label/value pair; never infer a balance from attendance.
-            patterns = (
-                r"포인트\s*[:：]?\s*([0-9][0-9,]*)",
-                r"MP\s*\(\s*Member\s*Point\s*\)\s*[:：]?\s*([0-9][0-9,]*)",
-                r"Member\s*Point\s*[:：]?\s*([0-9][0-9,]*)",
-            )
-            for pattern in patterns:
-                match = re.search(pattern, body, re.I)
-                if match:
-                    result["points"] = int(match.group(1).replace(",", ""))
-                    result["point_source"] = "authenticated_homepage_login_card"
-                    break
+            result["points"] = _linfree_current_points(page)
+            if result["points"] is not None:
+                result["point_source"] = "authenticated_member_header"
             if result["points"] is None:
                 raise RuntimeError("Login succeeded, but the visible account point balance could not be read")
 
