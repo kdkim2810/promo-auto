@@ -512,6 +512,47 @@ class FakePostPage:
         pass
 
 
+
+class FakePostRow:
+    def __init__(self, text, links):
+        self.text = text
+        self.links = FakePostLinks(links)
+
+    def inner_text(self, timeout=None):
+        return self.text
+
+    def locator(self, selector):
+        if selector == 'a[href*="wr_id="]':
+            return self.links
+        raise AssertionError(selector)
+
+
+class FakePostRows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def count(self):
+        return len(self.rows)
+
+    def nth(self, index):
+        return self.rows[index]
+
+
+class FakeOraksilRowPage(FakePostPage):
+    def __init__(self, rows):
+        super().__init__([])
+        self.rows = FakePostRows(rows)
+
+    def locator(self, selector):
+        if selector == "body":
+            return FakeBody("")
+        if selector == "tr":
+            return self.rows
+        if selector == 'a[href*="wr_id="], a[href*="/"]':
+            return self.links
+        raise AssertionError(selector)
+
+
 class PostVerificationTests(unittest.TestCase):
     def test_finds_new_post_link_when_board_url_does_not_change(self):
         title = "Promo test title"
