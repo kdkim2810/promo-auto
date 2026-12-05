@@ -399,6 +399,57 @@ def _fill_body(page, body):
                 continue
     return False
 
+
+def _prepare_freeworld_image_insertion(page, log=None):
+    """Let Rhymix finish applying pasted text, then anchor the caret after the full body."""
+    page.wait_for_timeout(1200)
+    selectors = (
+        'body[spellcheck="false"]', '[contenteditable="true"]',
+        '.rhymix_content', 'textarea[name="content"]', 'textarea[name="message"]'
+    )
+    prepared = False
+    for frame in page.frames:
+        for selector in selectors:
+            try:
+                loc = frame.locator(selector)
+                for index in range(min(loc.count(), 5)):
+                    item = loc.nth(index)
+                    if not item.is_visible():
+                        continue
+                    result = item.evaluate("""el => {
+                        if (el.isContentEditable || el.getAttribute('contenteditable') === 'true' ||
+                            el.ownerDocument.designMode === 'on') {
+                            el.focus();
+                            const range = el.ownerDocument.createRange();
+                            range.selectNodeContents(el);
+                            range.collapse(false);
+                            const selection = el.ownerDocument.getSelection();
+                            selection.removeAllRanges();
+                            selection.addRange(range);
+                            return true;
+                        }
+                        if (el.matches('textarea,input')) {
+                            el.focus();
+                            const end = (el.value || '').length;
+                            el.setSelectionRange(end, end);
+                            return true;
+                        }
+                        return false;
+                    }""")
+                    if result:
+                        prepared = True
+                        break
+            except Exception:
+                continue
+        if prepared:
+            break
+    page.wait_for_timeout(500)
+    if log:
+        log("프리월드: 본문 입력 반영 대기 및 커서를 본문 끝으로 이동 완료" if prepared
+            else "프리월드: 본문 입력 안정화 대기 완료 (커서 위치 자동 보정 대상 편집기 미확인)")
+    return prepared
+
+
 def _captcha_visible(page):
     try:
         text = (page.locator("body").inner_text(timeout=2000) or "").lower()
@@ -589,6 +640,31 @@ def _verify_post(page, title, board_url, timeout_seconds=30):
             matches_title(body) or matches_title(heading_text)
         ):
             return current
+        # Gnuboard skins sometimes put the title in a table row while the
+        # wr_id link itself has no text (icon-only link or nested title markup).
+        # Match the whole row first, then take its board-specific detail URL.
+        if urlparse(current).hostname in ("oraksil.cc", "www.oraksil.cc"):
+            try:
+                rows = page.locator("tr")
+                for row_index in range(min(rows.count(), 250)):
+                    row = rows.nth(row_index)
+                    row_text = row.inner_text(timeout=300) or ""
+                    if not matches_title(row_text):
+                        continue
+                    row_links = row.locator('a[href*="wr_id="]')
+                    for link_index in range(min(row_links.count(), 8)):
+                        href = row_links.nth(link_index).get_attribute("href") or ""
+                        if not href:
+                            continue
+                        absolute = urljoin(current, href)
+                        parsed = urlparse(absolute)
+                        params = parse_qs(parsed.query)
+                        if (parsed.hostname in ("oraksil.cc", "www.oraksil.cc")
+                                and params.get("wr_id")
+                                and params.get("bo_table", ["etc"])[0] == "etc"):
+                            return absolute
+            except Exception:
+                pass
         try:
             links = page.locator('a[href*="wr_id="], a[href*="/"]')
             for i in range(min(links.count(), 600)):
@@ -1501,7 +1577,14 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
     if not _fill_body(page, body):
         raise RuntimeError("본문 입력란을 찾지 못했습니다. 에디터 구조 확인이 필요합니다.")
 
+    if site == "프리월드":
+        _prepare_freeworld_image_insertion(page, log=log)
+
     image_attached = _attach_image(page, image_path, site, log=log)
+    if site == "프리월드" and image_attached:
+        # Rhymix applies the file/paste operation asynchronously; wait for the
+        # editor to finish rendering before CAPTCHA and submit controls are used.
+        page.wait_for_timeout(1500)
     if image_attached:
         log(f"{site}: 홍보 이미지 첨부 확인 완료")
     else:
