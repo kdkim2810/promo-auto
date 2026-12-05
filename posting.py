@@ -173,18 +173,45 @@ def _find_write_page(page, board_url):
         return page
 
     if expected.hostname in ("free-world.xyz", "www.free-world.xyz"):
-        # Rhymix board5 is a member-only board. Navigate to its canonical write
-        # action directly instead of searching the long board list or scrolling.
+        # Try the canonical write action first. If authentication is required,
+        # use the site's real bottom-left key icon link to open its login form.
         page.goto(FREEWORLD_WRITE_URL, wait_until="domcontentloaded", timeout=30000)
         page.wait_for_timeout(700)
         if has_editor(page):
             return page
         try:
-            page_text = re.sub(r"\s+", " ", page.locator("body").inner_text(timeout=1500) or "")
+            page_text = re.sub(r"\\s+", " ", page.locator("body").inner_text(timeout=1500) or "")
         except Exception:
             page_text = ""
-        if "로그인이 필요합니다" in page_text or page.locator('input[type="password"]:visible').count():
-            raise RuntimeError("프리월드: 글쓰기 전에 로그인이 필요합니다. Edge에서 로그인한 뒤 다시 시도하세요.")
+        login_required = (
+            "로그인이 필요합니다" in page_text
+            or "로그인 후" in page_text
+            or page.locator('input[type="password"]:visible').count() > 0
+            or "act=dispMemberLoginForm" in page.url
+        )
+        if login_required:
+            page.goto(board_url, wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_timeout(500)
+            login_link = page.locator('a[href="/index.php?act=dispMemberLoginForm"], a[href*="act=dispMemberLoginForm"]')
+            if login_link.count() and _visible(login_link.first):
+                login_link.first.click(timeout=8000)
+                try:
+                    page.wait_for_load_state("domcontentloaded", timeout=10000)
+                except Exception:
+                    pass
+                page.wait_for_timeout(500)
+                raise RuntimeError(
+                    f"프리월드: 좌측 하단 로그인 버튼을 눌러 로그인 페이지를 열었습니다. "
+                    f"Edge에서 로그인한 뒤 다시 실행하세요. 현재 URL: {page.url}"
+                )
+            if "act=dispMemberLoginForm" in page.url or page.locator('input[type="password"]:visible').count():
+                raise RuntimeError(
+                    f"프리월드: 로그인 페이지가 열렸습니다. Edge에서 로그인한 뒤 다시 실행하세요. 현재 URL: {page.url}"
+                )
+            raise RuntimeError(
+                "프리월드: 로그인이 필요하지만 게시판의 좌측 하단 로그인 링크를 찾지 못했습니다. "
+                "게시판 하단의 열쇠 아이콘 링크를 확인하세요."
+            )
         raise RuntimeError(
             f"프리월드: Rhymix 글쓰기 폼을 찾지 못했습니다. "
             f"현재 URL: {page.url} | 페이지 제목: {page.title()}"
@@ -845,6 +872,47 @@ def _attach_image(page, image_path, site, log=None):
                 log(f"{site}: 직접 파일 첨부 방식 사용 불가, 에디터 이미지 버튼 방식으로 전환 ({str(exc)[:100]})")
         return None
 
+    def attach_oraksil_form_file():
+        """Attach through Oraksil's explicit file 0 control in the post form."""
+        if site != "오락실":
+            return None
+        for frame in page.frames:
+            try:
+                inputs = frame.locator('input[type="file"]#fwriteFile0')
+                for index in range(min(inputs.count(), 8)):
+                    item = inputs.nth(index)
+                    item.set_input_files(str(image), timeout=15000)
+                    names = item.evaluate(
+                        "(el) => Array.from(el.files || []).map(f => f.name.toLowerCase())"
+                    )
+                    if expected not in names:
+                        continue
+                    if not file_belongs_to_post_form(page):
+                        if log:
+                            log(f"{site}: #fwriteFile0에 파일은 선택됐지만 게시글 폼 소속을 확인하지 못함")
+                        return False
+                    if log:
+                        log(f"{site}: label[for=fwriteFile0]에 연결된 파일 0 입력란에 이미지 선택 확인")
+                    return True
+            except Exception as exc:
+                if log:
+                    log(f"{site}: 파일 0 입력란 직접 첨부 실패 ({str(exc)[:120]})")
+        for frame in page.frames:
+            try:
+                label = frame.locator('label[for="fwriteFile0"]').first
+                if not label.count() or not _visible(label):
+                    continue
+                with page.expect_file_chooser(timeout=2500) as chooser_info:
+                    label.click(timeout=5000)
+                chooser_info.value.set_files(str(image), timeout=15000)
+                if file_belongs_to_post_form(page):
+                    if log:
+                        log(f"{site}: 파일 0 라벨을 통해 게시글 이미지 첨부 확인")
+                    return True
+            except Exception:
+                continue
+        return None
+
     def confirm_uploader_once():
         """Click 확인 only after CHEditor explicitly reports at least one selected photo."""
         nonlocal upload_dialog_processed
@@ -951,6 +1019,14 @@ def _attach_image(page, image_path, site, log=None):
             except Exception:
                 continue
         return False
+
+    # Oraksil/Gnuboard exposes its attachment through label[for=fwriteFile0].
+    # Bind the exact file input to the post form before generic editor controls.
+    oraksil_attachment = attach_oraksil_form_file()
+    if oraksil_attachment is True:
+        return True
+    if oraksil_attachment is False:
+        return report("오락실 파일 0 입력란에 파일 선택은 됐지만 게시글 첨부 소속을 확인하지 못함")
 
     # FreeWorld/Rhymix: first use the normal file input in the post form.
     # This is the preferred path and avoids editor popups and scroll-triggering clicks.
@@ -1212,10 +1288,23 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
     if attendance_confirmed:
         log("린프리: 오늘 날짜의 계정별 출석 및 100P 지급 내역 확인됨")
     else:
-        form = page.locator('form#fwrite[action*="write_update.php"]')
-        button = form.locator("#btn_submit").first if form.count() else page.locator("#btn_submit").first
+        # /attendance is the member/date search page, not the page containing
+        # the actual attendance submit control. Navigate to the Gnuboard
+        # attendance board before locating and clicking its submit button.
+        page.goto(LINFREE_ATTENDANCE_URL, wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(800)
+        try:
+            button = page.locator('button#btn_submit[type="submit"]').first
+            if not button.count():
+                button = page.locator("#btn_submit").first
+        except Exception:
+            button = page.locator("#btn_submit").first
         if not _visible(button) or not button.is_enabled():
-            raise RuntimeError("린프리: 출석부의 '출석' 버튼을 찾지 못했거나 비활성 상태입니다. 로그인 및 중복 출석 여부를 확인하세요.")
+            raise RuntimeError(
+                f"린프리: 출석 게시판({page.url})에서 실제 출석 버튼 "
+                "'button#btn_submit[type=submit]'을 찾지 못했거나 비활성 상태입니다."
+            )
+        log("린프리: 실제 출석 게시판에서 출석 버튼 확인 · 클릭 실행")
         try:
             with page.expect_response(
                 lambda response: "write_update.php" in response.url and response.request.method == "POST",
@@ -1225,6 +1314,7 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
             response = response_info.value
             if response.status >= 400:
                 raise RuntimeError(f"린프리 출석 요청 HTTP 오류: {response.status}")
+            log(f"린프리: 출석 제출 응답 수신 (HTTP {response.status})")
         except Exception as exc:
             if "HTTP 오류" in str(exc):
                 raise
@@ -1431,7 +1521,7 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
 
     try:
         click_submit()
-        result_url = _verify_post(page, title, board_url, timeout_seconds=10)
+        result_url = _verify_post(page, title, board_url, timeout_seconds=30)
 
         # If the site kept the editor open and still shows a challenge, give its
         # automatic verification one more short window and retry exactly once.
@@ -1443,7 +1533,7 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
             log(f"{site}: 등록 화면 유지 및 인증 표시 감지. 자동 검증 대기 후 1회 재시도")
             _human_checkpoint(page, checkpoint, site, "등록 재시도 전 자동 인증", timeout_seconds=150, cancel_event=cancel_event)
             click_submit()
-            result_url = _verify_post(page, title, board_url, timeout_seconds=10)
+            result_url = _verify_post(page, title, board_url, timeout_seconds=30)
 
         # A second rejection is the only point at which manual interaction is requested.
         form_still_open = page.locator(
@@ -1456,7 +1546,7 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
                 timeout_seconds=180, force_manual=True, cancel_event=cancel_event
             )
             click_submit()
-            result_url = _verify_post(page, title, board_url, timeout_seconds=10)
+            result_url = _verify_post(page, title, board_url, timeout_seconds=30)
 
         if not result_url:
             try:
