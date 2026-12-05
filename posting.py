@@ -103,7 +103,7 @@ def _find_write_page(page, board_url):
         if point_match:
             raise RuntimeError(
                 f"린프리 포인트 부족: 현재 {point_match.group(1)}P, 글쓰기 필요 {point_match.group(2)}P. "
-                f"출석은 저장했으며 300초 대기 완료 기록이 있을 때만 재실행 대기를 생략합니다."
+                f"출석은 저장했으며 60초+안정화 대기 완료 기록이 있을 때만 재실행 대기를 생략합니다."
             )
         raise RuntimeError(f"린프리 서버 응답: {message.strip()}")
 
@@ -1131,7 +1131,7 @@ def _linfree_current_points(page):
                 return None
     return None
 
-def _linfree_attendance(page, username, log, wait_seconds=300, cancel_event=None, settle_buffer_seconds=5, state_path=None):
+def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None, settle_buffer_seconds=5, state_path=None):
     if not username or not username.strip():
         raise RuntimeError("린프리: 출석 확인에 필요한 계정 아이디가 저장되어 있지 않습니다. 계정 설정에서 아이디를 확인하세요.")
     username = username.strip()
@@ -1248,15 +1248,14 @@ def _linfree_attendance(page, username, log, wait_seconds=300, cancel_event=None
         and state.get("date") == today
     )
     if same_day_state and state.get("settled") is True:
-        log("린프리: 오늘 출석 및 대기 완료 기록 확인됨 · 300초 대기 생략")
+        log("린프리: 오늘 출석 및 대기 완료 기록 확인됨 · 추가 대기 생략")
         return
 
     # If attendance was completed outside this app, its exact completion time
-    # is not available from the persisted local state. Start a conservative full
-    # 300-second wait rather than assuming the site's required delay has elapsed.
+    # is unknown, so use the normal 60-second settlement window once.
     now_epoch = time.time()
     if attendance_was_present and not same_day_state:
-        log("린프리: 기존 출석 100P 확인 · 완료 시각 미확인으로 300초 대기부터 시작")
+        log(f"린프리: 기존 출석 100P 확인 · 완료 시각 미확인으로 {wait_seconds}초 대기부터 시작")
     try:
         confirmed_at = float(state.get("confirmed_at")) if same_day_state else now_epoch
     except (TypeError, ValueError):
@@ -1295,13 +1294,13 @@ def _linfree_attendance(page, username, log, wait_seconds=300, cancel_event=None
     save_state(confirmed_at, True)
     log(f"린프리: 출석 후 최소 {wait_seconds}초 + 안정화 대기 완료 기록 저장. 게시글 작성 화면 준비 확인 진행")
 
-def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None, attendance_state_path=None):
+def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None, attendance_state_path=None, initial_linfree_points=None):
     original_page = page
     if site == "린프리":
         # The worker reuses one Edge tab across boards; load Linfree home first.
         page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
         page.wait_for_timeout(800)
-        initial_points = _linfree_current_points(page)
+        initial_points = initial_linfree_points if initial_linfree_points is not None else _linfree_current_points(page)
         if initial_points is not None and initial_points >= 200:
             log(f"린프리: 로그인 후 MP {initial_points}P 확인 · 출석 없이 바로 게시글 작성")
         else:
