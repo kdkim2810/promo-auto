@@ -16,7 +16,7 @@ from datetime import datetime
 from playwright.sync_api import sync_playwright
 import keyring
 from updater import APP_VERSION, check_for_updates
-from posting import BOARD_URLS, PROMO_TITLE, PROMO_BODY, publish_one, PostSubmissionUncertain, _linfree_current_points
+from posting import BOARD_URLS, PROMO_TITLE, PROMO_BODY, publish_one, PostSubmissionUncertain
 
 SITES = [
     ("프리베네", "https://freebene.com/"),
@@ -107,8 +107,6 @@ class PromoAuto:
         self.retry_failed_btn.pack(side="left", padx=4)
         self.selected_post_btn = ttk.Button(buttons, text="선택 사이트 게시/재등록", command=self.post_selected, state="disabled")
         self.selected_post_btn.pack(side="left", padx=4)
-        self.linfree_points_btn = ttk.Button(buttons, text="린프리 포인트 확인", command=self.check_linfree_points, state="disabled")
-        self.linfree_points_btn.pack(side="left", padx=5)
         self.reset_state_btn = ttk.Button(buttons, text="현재 상태값 초기화", command=self.reset_post_states)
         self.reset_state_btn.pack(side="left", padx=5)
         self.credentials_btn = ttk.Button(buttons, text="계정 설정", command=self.configure_credentials)
@@ -220,13 +218,6 @@ class PromoAuto:
             self.set_status("홍보 이미지 선택 및 저장 완료 | 다음 실행에도 유지됩니다.")
         except Exception as exc:
             messagebox.showerror("이미지 설정 저장 실패", str(exc), parent=self.root)
-
-    def check_linfree_points(self):
-        if not self.browser_ready:
-            messagebox.showinfo("브라우저 필요", "먼저 Edge 브라우저를 열고 린프리에 로그인하세요.")
-            return
-        self.commands.put("check_linfree_points")
-        self.set_status("린프리 실제 포인트 잔액 확인 중...")
 
     def start_posting(self):
         if not self.browser_ready:
@@ -856,7 +847,6 @@ class PromoAuto:
                 self.root.after(0, lambda: self.post_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.selected_post_btn.configure(state="normal"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="normal"))
-                self.root.after(0, lambda: self.linfree_points_btn.configure(state="normal"))
 
                 self.set_status("Edge InPrivate 실행됨 | 사이트별 로그인 후 게시 시작")
                 self.edge_process = edge_process
@@ -884,13 +874,30 @@ class PromoAuto:
                             self._save_results()
                             try:
                                 home_url = next(url for site_name, url in SITES if site_name == name)
-                                # No separate login-state preflight: open the target site
-                                # and let the actual write form/server response decide.
-                                page.goto(home_url, wait_until="domcontentloaded", timeout=45000)
+                                saved_username = keyring.get_password("PromoAuto", f"{name}:username")
+                                saved_password = keyring.get_password("PromoAuto", f"{name}:password")
+                                if saved_username and saved_password:
+                                    login_result = self.auto_login(page, name, home_url)
+                                    self.write_log(f"{name} | AUTO_LOGIN | {login_result}")
+                                    if login_result != "자동 로그인 성공 확인":
+                                        raise RuntimeError(f"자동 로그인 확인 실패: {login_result}")
+                                else:
+                                    page.goto(home_url, wait_until="domcontentloaded", timeout=45000)
                                 if not self.wait_for_site_ready(page, name):
                                     raise RuntimeError("사이트 보안 확인이 완료되지 않았습니다.")
                                 page.wait_for_timeout(500)
                                 self.close_site_popups(page)
+                                initial_linfree_points = None
+                                if name == "린프리":
+                                    if not self._login_controls(page).get("logout"):
+                                        raise RuntimeError("린프리 로그인 상태를 확인하지 못했습니다. 계정 설정에 저장하거나 브라우저에서 먼저 로그인하세요.")
+                                    initial_linfree_points = _linfree_current_points(page)
+                                    if initial_linfree_points is None:
+                                        raise RuntimeError("린프리 로그인은 확인했지만 실제 포인트 잔액을 읽지 못했습니다. 안전을 위해 게시를 중단합니다.")
+                                    self.linfree_points_flag = initial_linfree_points >= 200
+                                    point_message = f"린프리 로그인 및 포인트 자동 확인: {initial_linfree_points:,}P | 게시 가능 플래그={self.linfree_points_flag}"
+                                    self.write_log(point_message)
+                                    self.set_status(point_message)
                                 self.post_results[name] = {"status": "등록 진행 중", "url": ""}
                                 self._save_results()
                                 def site_progress(message, site_name=name):
@@ -901,7 +908,8 @@ class PromoAuto:
                                     self.image_path, self.captcha_checkpoint, site_progress,
                                     account_username=keyring.get_password("PromoAuto", f"{name}:username"),
                                     cancel_event=self.stop_event,
-                                    attendance_state_path=self.linfree_attendance_state_path
+                                    attendance_state_path=self.linfree_attendance_state_path,
+                                    initial_linfree_points=initial_linfree_points
                                 )
                                 result_url = publish_result["url"]
                                 image_attached = bool(publish_result.get("image_attached"))
@@ -925,23 +933,6 @@ class PromoAuto:
                             result = self.post_results[site_name]
                             summary.append(f"{idx}. {site_name}: {result.get('status', '미등록')} | {result.get('url') or BOARD_URLS[site_name]}")
                         self.root.after(0, lambda msg="\n".join(summary): messagebox.showinfo("5개 사이트 게시 결과", msg))
-                    elif command == "check_linfree_points":
-                        try:
-                            page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
-                            self.close_site_popups(page)
-                            page.wait_for_timeout(900)
-                            points = _linfree_current_points(page)
-                            if points is None:
-                                detail = "린프리 포인트 영역 판독 실패 | 로그인 후 다시 확인"
-                            else:
-                                detail = f"현재 {points:,}P / 게시 필요 200P / 부족 {max(0, 200-points):,}P"
-                            self.set_status("린프리 포인트: " + detail)
-                            self.set_row("린프리", detail)
-                            self.write_log("LINFREE_POINT_CHECK | " + detail)
-                        except Exception as exc:
-                            detail = f"포인트 확인 실패: {str(exc)[:140]}"
-                            self.set_status("린프리 " + detail)
-                            self.write_log("LINFREE_POINT_CHECK_ERROR | " + detail)
                     elif command == "close":
                         break
 
@@ -977,7 +968,6 @@ class PromoAuto:
                 self.root.after(0, lambda: self.selected_post_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.retry_failed_btn.configure(state="disabled"))
                 self.root.after(0, lambda: self.close_browser_btn.configure(state="disabled"))
-                self.root.after(0, lambda: self.linfree_points_btn.configure(state="disabled"))
                 self.set_status("브라우저 종료됨")
 
     def close_app(self):
