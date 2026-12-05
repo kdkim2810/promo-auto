@@ -178,7 +178,9 @@ jobs:
           foreach ($target in $targets) {
             $response = Invoke-WebRequest -Uri $target.url -Method Head -MaximumRedirection 10 -ErrorAction Stop
             $status = [int]$response.StatusCode
-            $length = [long]$response.Headers["Content-Length"]
+            $lengthValues = @($response.Headers.GetValues("Content-Length"))
+            if ($lengthValues.Count -eq 0) { throw "$($target.label) public download omitted Content-Length" }
+            $length = [long]$lengthValues[-1]
             if ($status -ne 200) { throw "$($target.label) public download returned HTTP $status" }
             if ($length -ne $target.expected) { throw "$($target.label) public download size mismatch: expected $($target.expected), got $length" }
             Write-Host "$($target.label) public download verified: HTTP $status, $length bytes"
