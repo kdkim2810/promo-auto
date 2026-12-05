@@ -402,7 +402,7 @@ def _fill_body(page, body):
 
 def _prepare_freeworld_image_insertion(page, log=None):
     """Let Rhymix finish applying pasted text, then anchor the caret after the full body."""
-    page.wait_for_timeout(1200)
+    page.wait_for_timeout(2500)
     selectors = (
         'body[spellcheck="false"]', '[contenteditable="true"]',
         '.rhymix_content', 'textarea[name="content"]', 'textarea[name="message"]'
@@ -443,7 +443,7 @@ def _prepare_freeworld_image_insertion(page, log=None):
                 continue
         if prepared:
             break
-    page.wait_for_timeout(500)
+    page.wait_for_timeout(750)
     if log:
         log("프리월드: 본문 입력 반영 대기 및 커서를 본문 끝으로 이동 완료" if prepared
             else "프리월드: 본문 입력 안정화 대기 완료 (커서 위치 자동 보정 대상 편집기 미확인)")
@@ -634,6 +634,17 @@ def _verify_post(page, title, board_url, timeout_seconds=30):
             except Exception:
                 continue
         query = parse_qs(urlparse(current).query)
+        current_parts = urlparse(current)
+        board_parts = urlparse(board_url)
+        if (
+            current_parts.hostname in ("oraksil.cc", "www.oraksil.cc")
+            and current_parts != board_parts
+            and query.get("wr_id")
+            and query.get("bo_table", ["etc"])[0] == "etc"
+        ):
+            # Gnuboard redirects to the new detail URL after a successful write;
+            # an interstitial can hide the visible title during verification.
+            return current
         if query.get("wr_id") and (matches_title(body) or matches_title(heading_text)):
             return current
         if re.search(r"/\d+/?$", urlparse(current).path) and (
@@ -645,7 +656,7 @@ def _verify_post(page, title, board_url, timeout_seconds=30):
         # Match the whole row first, then take its board-specific detail URL.
         if urlparse(current).hostname in ("oraksil.cc", "www.oraksil.cc"):
             try:
-                rows = page.locator("tr")
+                rows = page.locator("tr, li, .list-item, .bo_tit, .wr_subject, .subject, .list-row, .item")
                 for row_index in range(min(rows.count(), 250)):
                     row = rows.nth(row_index)
                     row_text = row.inner_text(timeout=300) or ""
@@ -1306,6 +1317,58 @@ def _linfree_current_points(page):
                 return None
     return None
 
+def _linfree_attendance_submit_control(page):
+    """Find the real attendance submit control, including Gnuboard theme variants."""
+    selectors = (
+        'button#btn_submit[type="submit"]', '#btn_submit',
+        'form#fwrite button[type="submit"]',
+        'form[action*="write_update.php"] button[type="submit"]',
+        'form[action*="write_update.php"] input[type="submit"]',
+        'button[type="submit"]', 'input[type="submit"]',
+        'button:has-text("출석")', 'input[type="button"][value*="출석"]',
+    )
+    frames = list(getattr(page, "frames", []) or [page])
+    for frame in frames:
+        for selector in selectors:
+            try:
+                controls = frame.locator(selector)
+                for index in range(min(controls.count(), 10)):
+                    control = controls.nth(index)
+                    if _visible(control) and control.is_enabled():
+                        label = " ".join(filter(None, (
+                            control.inner_text(timeout=300) if hasattr(control, "inner_text") else "",
+                            control.get_attribute("value") or "",
+                            control.get_attribute("aria-label") or "",
+                            control.get_attribute("title") or "",
+                        ))).strip()
+                        return control, selector, label
+            except Exception:
+                continue
+    return None, "", ""
+
+
+def _linfree_attendance_page_diagnostics(page):
+    """Return non-sensitive facts explaining why the attendance control was unavailable."""
+    try:
+        body = page.locator("body").inner_text(timeout=1200) or ""
+    except Exception:
+        body = ""
+    lowered = body.casefold()
+    try:
+        logout_link = page.locator('a[href*="logout"], a:has-text("로그아웃")').count() > 0
+    except Exception:
+        logout_link = "로그아웃" in body
+    return {
+        "url": getattr(page, "url", ""),
+        "login_visible": logout_link or "로그아웃" in body,
+        "login_prompt_visible": any(word in body for word in ("로그인", "회원 로그인", "아이디 필수")),
+        "attendance_text_visible": "출석" in body,
+        "access_challenge_visible": any(word in lowered for word in (
+            "verify you are human", "checking your browser", "just a moment", "cloudflare"
+        )),
+    }
+
+
 def _linfree_attendance(page, username, log, wait_seconds=300, cancel_event=None, settle_buffer_seconds=5, state_path=None):
     if not username or not username.strip():
         raise RuntimeError("린프리: 출석 확인에 필요한 계정 아이디가 저장되어 있지 않습니다. 계정 설정에서 아이디를 확인하세요.")
@@ -1387,25 +1450,33 @@ def _linfree_attendance(page, username, log, wait_seconds=300, cancel_event=None
         # the actual attendance submit control. Navigate to the Gnuboard
         # attendance board before locating and clicking its submit button.
         page.goto(LINFREE_ATTENDANCE_URL, wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(800)
-        try:
-            button = page.locator('button#btn_submit[type="submit"]').first
-            if not button.count():
-                button = page.locator("#btn_submit").first
-        except Exception:
-            button = page.locator("#btn_submit").first
-        if not _visible(button) or not button.is_enabled():
+        page.wait_for_timeout(1200)
+        diagnostics = _linfree_attendance_page_diagnostics(page)
+        if not diagnostics["login_visible"]:
             raise RuntimeError(
-                f"린프리: 출석 게시판({page.url})에서 실제 출석 버튼 "
-                "'button#btn_submit[type=submit]'을 찾지 못했거나 비활성 상태입니다."
+                "린프리: 출석 게시판에서 로그인 상태를 확인하지 못했습니다. "
+                "홈페이지 로그인은 확인됐더라도 출석 페이지에서 세션이 풀렸거나 로그인 페이지로 이동했을 수 있습니다. "
+                f"페이지={diagnostics['url']} · 로그인 화면={diagnostics['login_prompt_visible']} · "
+                f"보안 확인 화면={diagnostics['access_challenge_visible']}"
             )
-        log("린프리: 실제 출석 게시판에서 출석 버튼 확인 · 클릭 실행")
+        button, button_selector, button_label = _linfree_attendance_submit_control(page)
+        if button is None:
+            raise RuntimeError(
+                "린프리: 출석 버튼을 찾지 못했습니다. "
+                f"페이지={diagnostics['url']} · 출석 문구={diagnostics['attendance_text_visible']} · "
+                f"로그인 화면={diagnostics['login_prompt_visible']} · "
+                f"보안 확인 화면={diagnostics['access_challenge_visible']}. "
+                "사이트 테마의 실제 버튼/폼 구조를 추가 확인해야 합니다."
+            )
+        log(f"린프리: 출석 버튼 확인 · selector={button_selector} · label={button_label or '(텍스트 없음)'} · 클릭 실행")
+        clicked = False
         try:
             with page.expect_response(
                 lambda response: "write_update.php" in response.url and response.request.method == "POST",
                 timeout=25000
             ) as response_info:
                 button.click(timeout=8000)
+                clicked = True
             response = response_info.value
             if response.status >= 400:
                 raise RuntimeError(f"린프리 출석 요청 HTTP 오류: {response.status}")
@@ -1413,7 +1484,13 @@ def _linfree_attendance(page, username, log, wait_seconds=300, cancel_event=None
         except Exception as exc:
             if "HTTP 오류" in str(exc):
                 raise
-            log(f"린프리: 출석 응답을 다시 조회합니다 ({str(exc)[:100]})")
+            if not clicked:
+                raise RuntimeError(
+                    "린프리: 출석 버튼 클릭 동작 자체가 실패했습니다. "
+                    f"selector={button_selector} · label={button_label or '(텍스트 없음)'} · "
+                    f"원인={str(exc)[:180]}"
+                ) from exc
+            log(f"린프리: 클릭은 실행됐지만 제출 응답을 받지 못해 출석 내역을 재조회합니다 ({str(exc)[:120]})")
 
         try:
             page.wait_for_load_state("domcontentloaded", timeout=10000)
@@ -1584,7 +1661,7 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
     if site == "프리월드" and image_attached:
         # Rhymix applies the file/paste operation asynchronously; wait for the
         # editor to finish rendering before CAPTCHA and submit controls are used.
-        page.wait_for_timeout(1500)
+        page.wait_for_timeout(2000)
     if image_attached:
         log(f"{site}: 홍보 이미지 첨부 확인 완료")
     else:

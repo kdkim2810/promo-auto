@@ -60,6 +60,18 @@ def save_image_setting(settings_path, image_path):
     os.replace(temporary, target)
 
 
+def collect_successful_post_urls(post_results):
+    """Return successful post URLs in the same fixed order as the site list."""
+    urls = []
+    for name, _ in SITES:
+        result = post_results.get(name, {})
+        status = str(result.get("status", ""))
+        url = str(result.get("url", "")).strip()
+        if status.startswith("게시 성공") and url.startswith(("https://", "http://")):
+            urls.append(url)
+    return "\n".join(urls)
+
+
 class PromoAuto:
     def __init__(self, root):
         self.root = root
@@ -115,6 +127,13 @@ class PromoAuto:
         self.close_browser_btn = ttk.Button(buttons, text="브라우저 종료", command=self.stop_browser, state="disabled")
         self.close_browser_btn.pack(side="left", padx=5)
         ttk.Button(buttons, text="로그 폴더 열기", command=self.open_log_folder).pack(side="left", padx=5)
+
+        copy_urls_row = ttk.Frame(root)
+        copy_urls_row.pack(pady=(0, 4))
+        self.copy_urls_btn = ttk.Button(
+            copy_urls_row, text="완료된 사이트 URL 복사", command=self.copy_all_successful_urls
+        )
+        self.copy_urls_btn.pack()
 
         ttk.Label(
             root,
@@ -202,6 +221,19 @@ class PromoAuto:
         self.root.clipboard_append(url)
         self.root.update_idletasks()
         self.set_status(f"{row}: 게시글 URL을 클립보드에 복사했습니다.")
+
+    def copy_all_successful_urls(self):
+        payload = collect_successful_post_urls(self.post_results)
+        if not payload:
+            self.set_status("복사할 게시 성공 URL이 없습니다.")
+            return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(payload)
+            self.root.update_idletasks()
+            self.set_status(f"게시 성공 URL {len(payload.splitlines())}개를 사이트별 줄바꿈으로 복사했습니다.")
+        except tk.TclError as exc:
+            self.set_status(f"클립보드 복사 실패: {str(exc)[:100]}")
 
     def choose_promo_image(self):
         selected = filedialog.askopenfilename(
