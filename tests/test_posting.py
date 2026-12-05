@@ -132,10 +132,10 @@ class FakePage:
 
 
 class LinfreeAttendanceTests(unittest.TestCase):
-    def test_linfree_requires_five_minute_minimum_plus_settlement_buffer(self):
+    def test_linfree_uses_one_minute_minimum_plus_small_settlement_buffer(self):
         import inspect
         signature = inspect.signature(posting._linfree_attendance)
-        self.assertEqual(signature.parameters["wait_seconds"].default, 300)
+        self.assertEqual(signature.parameters["wait_seconds"].default, 60)
         self.assertEqual(signature.parameters["settle_buffer_seconds"].default, 5)
 
     def test_missing_image_is_reported_without_blocking_post(self):
@@ -190,7 +190,7 @@ class LinfreeAttendanceTests(unittest.TestCase):
             self.assertTrue(any("완료 시각 미확인" in item for item in logs))
 
 
-    def test_pre_300_second_state_is_not_trusted(self):
+    def test_legacy_attendance_state_is_not_trusted(self):
         import json
         import tempfile
         from pathlib import Path
@@ -240,7 +240,7 @@ class LinfreeAttendanceTests(unittest.TestCase):
                 settle_buffer_seconds=5, state_path=state_path
             )
             self.assertLess(sum(retry.waits), 6000)
-            self.assertTrue(any("300초 대기 생략" in item for item in retry_logs))
+            self.assertTrue(any("추가 대기 생략" in item for item in retry_logs))
 
 
 
