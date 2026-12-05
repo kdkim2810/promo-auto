@@ -1294,15 +1294,19 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
     save_state(confirmed_at, True)
     log(f"린프리: 출석 후 최소 {wait_seconds}초 + 안정화 대기 완료 기록 저장. 게시글 작성 화면 준비 확인 진행")
 
-def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None, attendance_state_path=None, initial_linfree_points=None):
+def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None, attendance_state_path=None, initial_linfree_points=None, linfree_points_allowed=None):
     original_page = page
     if site == "린프리":
         # The worker reuses one Edge tab across boards; load Linfree home first.
         page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
         page.wait_for_timeout(800)
         initial_points = initial_linfree_points if initial_linfree_points is not None else _linfree_current_points(page)
-        if initial_points is not None and initial_points >= 200:
-            log(f"린프리: 로그인 후 MP {initial_points}P 확인 · 출석 없이 바로 게시글 작성")
+        can_post_without_attendance = (
+            bool(linfree_points_allowed) if linfree_points_allowed is not None
+            else initial_points is not None and initial_points >= 200
+        )
+        if can_post_without_attendance:
+            log(f"린프리: 로그인 후 MP {initial_points}P 확인 · 게시 가능 플래그 참 · 출석 없이 바로 게시글 작성")
         else:
             if initial_points is None:
                 log("린프리: 로그인 직후 MP 잔액을 판독하지 못함 · 안전하게 출석 절차부터 진행")
