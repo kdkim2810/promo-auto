@@ -29,12 +29,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: promo-auto-desktop-build-v3
+  group: promo-auto-desktop-build-v4
   cancel-in-progress: true
 
 jobs:
   build-and-publish:
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
