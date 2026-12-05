@@ -29,7 +29,7 @@ def main():
     result = {
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "login": False,
-        "points": None,
+        "points_available": False,
         "point_source": None,
         "posting_allowed": False,
         "side_effects": [],
