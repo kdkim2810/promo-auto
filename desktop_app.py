@@ -272,6 +272,21 @@ class PromoAuto:
                 return False
         return answer["ok"]
 
+    def manual_login_checkpoint(self, site, url):
+        event = threading.Event()
+        answer = {"ok": False}
+        def ask():
+            answer["ok"] = messagebox.askokcancel(
+                f"{site} 수동 로그인 필요",
+                f"{site} 자동 로그인을 확인하지 못했습니다.\n\n열려 있는 Edge에서 직접 로그인(필요하면 보안 확인 포함)을 완료한 뒤 확인을 누르세요.\n{url}\n\n취소하면 이 사이트 등록은 중단됩니다."
+            )
+            event.set()
+        self.root.after(0, ask)
+        while not event.wait(0.25):
+            if self.stop_event.is_set():
+                return False
+        return answer["ok"]
+
     @staticmethod
     def _is_access_challenge(page):
         try:
@@ -907,7 +922,14 @@ class PromoAuto:
                                     login_result = self.auto_login(page, name, home_url)
                                     self.write_log(f"{name} | AUTO_LOGIN | {login_result}")
                                     if login_result != "자동 로그인 성공 확인":
-                                        raise RuntimeError(f"자동 로그인 확인 실패: {login_result}")
+                                        self.write_log(f"{name} | AUTO_LOGIN_FALLBACK | 수동 로그인 대기")
+                                        if not self.manual_login_checkpoint(name, page.url):
+                                            raise RuntimeError(f"자동 로그인 실패 및 수동 로그인 취소: {login_result}")
+                                        page.goto(home_url, wait_until="domcontentloaded", timeout=45000)
+                                        if not self.wait_for_site_ready(page, name):
+                                            raise RuntimeError("수동 로그인 후 사이트 보안 확인이 완료되지 않았습니다.")
+                                        if not self._login_controls(page).get("logout"):
+                                            raise RuntimeError(f"수동 로그인 상태도 확인되지 않았습니다: {login_result}")
                                     if not self.wait_for_site_ready(page, name):
                                         raise RuntimeError("로그인 후 사이트 보안 확인이 완료되지 않았습니다.")
                                 page.wait_for_timeout(500)
