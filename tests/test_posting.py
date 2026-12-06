@@ -110,6 +110,7 @@ class FakePage:
         self.clicked = 0
         self.clicked_url = None
         self.button = FakeButton(self, mark_attended=mark_attended)
+        self.point_text = "로그아웃 MP(Member Point) 200"
 
     def goto(self, url, **kwargs):
         self.visited.append(url)
@@ -126,7 +127,7 @@ class FakePage:
 
     def locator(self, selector):
         if selector == "body":
-            return FakeBody("로그아웃")
+            return FakeBody(self.point_text)
         if selector == "#selectdate":
             return FakeDateField(self)
         if selector == 'a[href*="profile.php?mb_id="]':
@@ -142,16 +143,26 @@ class FakePage:
 
 
 class LinfreeAttendanceTests(unittest.TestCase):
-    def test_linfree_uses_one_minute_wait_plus_small_settlement_buffer(self):
-        import inspect
-        signature = inspect.signature(posting._linfree_attendance)
-        self.assertEqual(signature.parameters["wait_seconds"].default, 60)
-        self.assertEqual(signature.parameters["settle_buffer_seconds"].default, 5)
-
-    def test_missing_image_is_reported_without_blocking_post(self):
+    def test_attendance_click_is_followed_by_homepage_200p_check_and_75s_wait(self):
+        page = FakePage()
         logs = []
-        self.assertFalse(posting._attach_image(None, "", "테스트 사이트", log=logs.append))
-        self.assertTrue(any("이미지 업로드 안함" in item for item in logs))
+        with patch("posting.time.monotonic", side_effect=lambda: page.clock):
+            result = posting._linfree_attendance(page, "testuser", logs.append)
+        self.assertTrue(result)
+        self.assertEqual(page.clicked, 1)
+        self.assertEqual(page.clicked_url, posting.LINFREE_ATTENDANCE_URL)
+        self.assertIn("https://linfree.net/", page.visited[-1])
+        self.assertGreaterEqual(sum(page.waits), 75_000)
+        self.assertTrue(any("메인 페이지 200P 확인" in item for item in logs))
+
+    def test_attendance_is_rejected_when_homepage_balance_is_not_200p(self):
+        page = FakePage()
+        page.point_text = "로그아웃 MP(Member Point) 100"
+        with self.assertRaisesRegex(RuntimeError, "100P.*200P"):
+            posting._linfree_attendance(page, "testuser", lambda message: None)
+        self.assertEqual(page.clicked, 1)
+        self.assertIn("https://linfree.net/", page.visited[-1])
+        self.assertEqual(sum(page.waits), 1200 + 700)
 
     def test_requires_saved_username_before_navigation(self):
         page = FakePage()
@@ -159,103 +170,10 @@ class LinfreeAttendanceTests(unittest.TestCase):
             posting._linfree_attendance(page, "", lambda message: None)
         self.assertEqual(page.visited, [])
 
-    def test_rejects_attendance_page_for_another_date(self):
-        page = FakePage(board_date="2026-12-03")
-        with self.assertRaisesRegex(RuntimeError, "날짜가 오늘"):
-            posting._linfree_attendance(page, "testuser", lambda message: None, wait_seconds=0)
-        self.assertEqual(page.clicked, 0)
-
-    def test_clicks_attendance_and_waits_full_settlement_window(self):
-        page = FakePage(attended=False)
+    def test_missing_image_is_reported_without_blocking_post(self):
         logs = []
-        with patch("posting.time.monotonic", side_effect=lambda: page.clock):
-            newly_attended = posting._linfree_attendance(page, "testuser", logs.append, wait_seconds=75)
-        self.assertTrue(newly_attended)
-        self.assertEqual(page.clicked, 1)
-        self.assertTrue(page.visited[0].startswith(posting.LINFREE_ATTENDANCE_SEARCH_URL + "?"))
-        self.assertIn(posting.LINFREE_ATTENDANCE_URL, page.visited)
-        self.assertEqual(page.clicked_url, posting.LINFREE_ATTENDANCE_URL)
-        self.assertIn("stx=testuser", page.visited[0])
-        self.assertIn("year=", page.visited[0])
-        self.assertIn("month=", page.visited[0])
-        self.assertIn("day=", page.visited[0])
-        self.assertGreaterEqual(sum(page.waits), 75_000)
-        self.assertTrue(any("본인 계정 100P 지급 확인" in item for item in logs))
-        self.assertTrue(any("최소 75초 + 안정화 대기 완료" in item for item in logs))
-
-    def test_existing_attendance_without_timestamp_waits_full_window(self):
-        import json
-        import tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as folder:
-            state_path = Path(folder) / "linfree-attendance-state.json"
-            page = FakePage(attended=True)
-            logs = []
-            with patch("posting.time.monotonic", side_effect=lambda: page.clock):
-                newly_attended = posting._linfree_attendance(
-                    page, "testuser", logs.append, wait_seconds=60,
-                    settle_buffer_seconds=5, state_path=state_path
-                )
-            self.assertFalse(newly_attended)
-            self.assertEqual(page.clicked, 0)
-            self.assertGreaterEqual(sum(page.waits), 60_000)
-            state = json.loads(state_path.read_text(encoding="utf-8"))
-            self.assertTrue(state["settled"])
-            self.assertTrue(any("완료 시각 미확인" in item for item in logs))
-
-
-    def test_legacy_attendance_state_is_not_trusted(self):
-        import json
-        import tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as folder:
-            state_path = Path(folder) / "linfree-attendance-state.json"
-            state_path.write_text(json.dumps({
-                "schema": 2, "username": "testuser",
-                "date": datetime.now().strftime("%Y-%m-%d"),
-                "confirmed_at": 1, "settled": True
-            }), encoding="utf-8")
-            page = FakePage(attended=True)
-            with patch("posting.time.monotonic", side_effect=lambda: page.clock):
-                posting._linfree_attendance(
-                    page, "testuser", lambda message: None,
-                    wait_seconds=60, settle_buffer_seconds=0, state_path=state_path
-                )
-            self.assertEqual(page.clicked, 0)
-            self.assertGreaterEqual(sum(page.waits), 60_000)
-            saved = json.loads(state_path.read_text(encoding="utf-8"))
-            self.assertEqual(saved["schema"], 3)
-
-    def test_does_not_post_if_attendance_credit_cannot_be_verified(self):
-        page = FakePage(attended=False, mark_attended=False)
-        with self.assertRaisesRegex(RuntimeError, "100P 지급 내역을 확인하지 못했습니다"):
-            posting._linfree_attendance(page, "testuser", lambda message: None, wait_seconds=0)
-        self.assertEqual(page.clicked, 1)
-
-    def test_completed_attendance_wait_is_persisted_and_skipped_on_retry(self):
-        import json
-        import tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as folder:
-            state_path = Path(folder) / "linfree-attendance-state.json"
-            page = FakePage(attended=True)
-            logs = []
-            with patch("posting.time.monotonic", side_effect=lambda: page.clock):
-                posting._linfree_attendance(
-                    page, "testuser", logs.append, wait_seconds=0,
-                    settle_buffer_seconds=0, state_path=state_path
-                )
-            state = json.loads(state_path.read_text(encoding="utf-8"))
-            self.assertTrue(state["settled"])
-            retry = FakePage(attended=True)
-            retry_logs = []
-            posting._linfree_attendance(
-                retry, "testuser", retry_logs.append, wait_seconds=60,
-                settle_buffer_seconds=5, state_path=state_path
-            )
-            self.assertLess(sum(retry.waits), 6000)
-            self.assertTrue(any("추가 대기 생략" in item for item in retry_logs))
-
+        self.assertFalse(posting._attach_image(None, "", "테스트 사이트", log=logs.append))
+        self.assertTrue(any("이미지 업로드 안함" in item for item in logs))
 
 
 class FakeBody:
