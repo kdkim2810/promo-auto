@@ -534,6 +534,6 @@ class SiteSpecificBodyTests(unittest.TestCase):
 
     def test_body_normalization_ignores_editor_whitespace_only(self):
         self.assertEqual(
-            posting._normalize_body_text("  디스코드\\n 바로가기  "),
+            posting._normalize_body_text("  디스코드\n 바로가기  "),
             "디스코드 바로가기"
         )
