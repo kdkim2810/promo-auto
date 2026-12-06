@@ -508,3 +508,32 @@ class PostVerificationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class SiteSpecificBodyTests(unittest.TestCase):
+    def test_todayzone_uses_only_the_discord_link_as_body(self):
+        self.assertEqual(
+            posting._site_specific_body("투데이존", posting.PROMO_BODY),
+            "디스코드 바로가기: https://discord.gg/VkWqG93gzW"
+        )
+
+    def test_freebene_replaces_unsupported_emoji_with_similar_symbols(self):
+        converted = posting._site_specific_body("프리베네", posting.PROMO_BODY)
+        self.assertIn("※ 기본 설정", converted)
+        self.assertIn("✧ 계정 활성화", converted)
+        self.assertIn("▤ 초보자 군영", converted)
+        self.assertIn("★ 빠른 성장", converted)
+        self.assertIn("▶ 디스코드 바로가기", converted)
+        self.assertNotIn("📌", converted)
+        self.assertNotIn("🎁", converted)
+        self.assertNotIn("📜", converted)
+
+    def test_other_sites_keep_the_original_body(self):
+        self.assertEqual(posting._site_specific_body("린프리", posting.PROMO_BODY), posting.PROMO_BODY)
+
+    def test_body_normalization_ignores_editor_whitespace_only(self):
+        self.assertEqual(
+            posting._normalize_body_text("  디스코드\\n 바로가기  "),
+            "디스코드 바로가기"
+        )
