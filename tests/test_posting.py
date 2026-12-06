@@ -142,10 +142,10 @@ class FakePage:
 
 
 class LinfreeAttendanceTests(unittest.TestCase):
-    def test_linfree_uses_five_minute_wait_plus_small_settlement_buffer(self):
+    def test_linfree_uses_one_minute_wait_plus_small_settlement_buffer(self):
         import inspect
         signature = inspect.signature(posting._linfree_attendance)
-        self.assertEqual(signature.parameters["wait_seconds"].default, 300)
+        self.assertEqual(signature.parameters["wait_seconds"].default, 60)
         self.assertEqual(signature.parameters["settle_buffer_seconds"].default, 5)
 
     def test_missing_image_is_reported_without_blocking_post(self):
@@ -169,7 +169,8 @@ class LinfreeAttendanceTests(unittest.TestCase):
         page = FakePage(attended=False)
         logs = []
         with patch("posting.time.monotonic", side_effect=lambda: page.clock):
-            posting._linfree_attendance(page, "testuser", logs.append, wait_seconds=75)
+            newly_attended = posting._linfree_attendance(page, "testuser", logs.append, wait_seconds=75)
+        self.assertTrue(newly_attended)
         self.assertEqual(page.clicked, 1)
         self.assertTrue(page.visited[0].startswith(posting.LINFREE_ATTENDANCE_SEARCH_URL + "?"))
         self.assertIn(posting.LINFREE_ATTENDANCE_URL, page.visited)
@@ -191,10 +192,11 @@ class LinfreeAttendanceTests(unittest.TestCase):
             page = FakePage(attended=True)
             logs = []
             with patch("posting.time.monotonic", side_effect=lambda: page.clock):
-                posting._linfree_attendance(
+                newly_attended = posting._linfree_attendance(
                     page, "testuser", logs.append, wait_seconds=60,
                     settle_buffer_seconds=5, state_path=state_path
                 )
+            self.assertFalse(newly_attended)
             self.assertEqual(page.clicked, 0)
             self.assertGreaterEqual(sum(page.waits), 60_000)
             state = json.loads(state_path.read_text(encoding="utf-8"))
