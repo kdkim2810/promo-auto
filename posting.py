@@ -1062,6 +1062,26 @@ def _attach_image(page, image_path, site, log=None):
             if log:
                 log(f"{site}: 사진 업로더 확인 버튼 클릭 실패: {str(exc)[:140]}")
             return False
+        if site == "프리월드":
+            # Rhymix may acknowledge the upload late. Always leave a full
+            # 15-second settling window after pressing 확인 before checking
+            # the editor, and never start a second upload during that window.
+            try:
+                confirm_page.wait_for_timeout(15000)
+            except Exception:
+                page.wait_for_timeout(15000)
+            if editor_preview():
+                return True
+            try:
+                text = (page.locator("body").inner_text(timeout=1000) or "").casefold()
+                if any(x in text for x in ("업로드 완료", "첨부 완료", "삽입 완료")):
+                    return True
+            except Exception:
+                pass
+            if log:
+                log(f"{site}: 사진 업로드 후 15초 대기했으나 에디터 반영 확인 실패 · 재업로드 중단")
+            return False
+
         try:
             confirm_page.wait_for_timeout(900)
         except Exception:
@@ -1069,7 +1089,7 @@ def _attach_image(page, image_path, site, log=None):
                 page.wait_for_timeout(900)
             except Exception:
                 pass
-        verify_deadline = time.monotonic() + (15 if site == "프리월드" else 5)
+        verify_deadline = time.monotonic() + 5
         while time.monotonic() < verify_deadline:
             if editor_preview():
                 return True
