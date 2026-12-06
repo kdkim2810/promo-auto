@@ -401,7 +401,7 @@ def _fill_body(page, body):
 
 
 def _normalize_body_text(value):
-    return re.sub(r"\\s+", " ", str(value or "")).strip()
+    return re.sub(r"\s+", " ", str(value or "")).strip()
 
 
 def _site_specific_body(site, body):
