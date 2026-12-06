@@ -400,6 +400,60 @@ def _fill_body(page, body):
     return False
 
 
+def _normalize_body_text(value):
+    return re.sub(r"\\s+", " ", str(value or "")).strip()
+
+
+def _site_specific_body(site, body):
+    """Apply only the publishing site's explicitly configured body rules."""
+    if site == "투데이존":
+        return "디스코드 바로가기: https://discord.gg/VkWqG93gzW"
+    if site == "프리베네":
+        # Preserve the visual hierarchy with symbols supported by legacy boards.
+        replacements = {
+            "📌": "※", "🎁": "✧", "📜": "▤",
+            "⚙️": "◆", "🔥": "★", "👉": "▶",
+        }
+        for source, replacement in replacements.items():
+            body = body.replace(source, replacement)
+    return body
+
+
+def _verify_body_filled(page, expected_body, log=None, attempts=4):
+    """Read back the actual editor value; never submit a partial body."""
+    selectors = (
+        'textarea[name="wr_content"]', 'textarea#wr_content',
+        'textarea[name="content"]', 'textarea[name="message"]',
+        '[contenteditable="true"]', '.se2_inputarea', '.cke_editable',
+        '.note-editable', '[role="textbox"]', 'body[spellcheck="false"]'
+    )
+    expected = _normalize_body_text(expected_body)
+    for attempt in range(max(1, attempts)):
+        for frame in page.frames:
+            for selector in selectors:
+                try:
+                    loc = frame.locator(selector)
+                    for index in range(min(loc.count(), 5)):
+                        item = loc.nth(index)
+                        if not item.is_visible():
+                            continue
+                        actual = item.evaluate("""el => {
+                            if (el.matches('textarea,input')) return el.value || '';
+                            return el.innerText || el.textContent || '';
+                        }""")
+                        if _normalize_body_text(actual) == expected:
+                            if log:
+                                log(f"본문 입력 검증 완료 · {len(expected)}자")
+                            return True
+                except Exception:
+                    continue
+        if attempt + 1 < attempts:
+            page.wait_for_timeout(750)
+    if log:
+        log("본문 입력 검증 실패 · 등록 버튼 클릭 차단")
+    return False
+
+
 def _prepare_freeworld_image_insertion(page, log=None):
     """Let Rhymix finish applying pasted text, then anchor the caret after the full body."""
     page.wait_for_timeout(2500)
@@ -1469,6 +1523,7 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
     return True
 
 def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None, attendance_state_path=None, initial_linfree_points=None, linfree_points_allowed=None):
+    body = _site_specific_body(site, body)
     original_page = page
     if site == "린프리":
         # The worker reuses one Edge tab across boards; load Linfree home first.
@@ -1536,6 +1591,11 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
         raise RuntimeError("제목 입력란을 찾지 못했습니다.")
     if not _fill_body(page, body):
         raise RuntimeError("본문 입력란을 찾지 못했습니다. 에디터 구조 확인이 필요합니다.")
+    if not _verify_body_filled(page, body, log=log):
+        raise RuntimeError(
+            f"{site}: 본문 전체 입력을 확인하지 못했습니다. "
+            "누락 방지를 위해 등록 버튼을 누르지 않았습니다."
+        )
 
     if site == "프리월드":
         _prepare_freeworld_image_insertion(page, log=log)
