@@ -1069,7 +1069,7 @@ def _attach_image(page, image_path, site, log=None):
                 page.wait_for_timeout(900)
             except Exception:
                 pass
-        verify_deadline = time.monotonic() + 15
+        verify_deadline = time.monotonic() + (15 if site == "프리월드" else 5)
         while time.monotonic() < verify_deadline:
             if editor_preview():
                 return True
