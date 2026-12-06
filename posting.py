@@ -1069,7 +1069,7 @@ def _attach_image(page, image_path, site, log=None):
                 page.wait_for_timeout(900)
             except Exception:
                 pass
-        verify_deadline = time.monotonic() + 5
+        verify_deadline = time.monotonic() + 15
         while time.monotonic() < verify_deadline:
             if editor_preview():
                 return True
@@ -1138,7 +1138,16 @@ def _attach_image(page, image_path, site, log=None):
     # This is the preferred path and avoids editor popups and scroll-triggering clicks.
     direct_attachment = attach_freeworld_form_file()
     if direct_attachment is True:
-        return True
+        # Rhymix can update its attachment UI asynchronously. Give the server/UI
+        # a full 15-second window, then verify the selected file is still bound
+        # to this post form. Never fall through to the editor uploader for the
+        # same image after the first upload path has been initiated.
+        page.wait_for_timeout(15000)
+        if file_belongs_to_post_form(page) or editor_preview():
+            if log:
+                log(f"{site}: 사진 첨부 반영 대기 15초 완료 · 동일 이미지 중복 업로드 방지")
+            return True
+        return report("첫 사진 첨부 후 15초 대기했지만 게시글 폼 반영을 확인하지 못함 · 중복 업로드는 실행하지 않음")
 
     # Click the editor's own photo/file toolbar control only when no direct
     # post-form attachment input exists. Do not navigate to unrelated pages.
@@ -1369,197 +1378,75 @@ def _linfree_attendance_page_diagnostics(page):
     }
 
 
-def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None, settle_buffer_seconds=5, state_path=None):
+def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None, settle_buffer_seconds=15, state_path=None):
+    """Click today's attendance button, then require exactly 200P on the homepage."""
     if not username or not username.strip():
-        raise RuntimeError("린프리: 출석 확인에 필요한 계정 아이디가 저장되어 있지 않습니다. 계정 설정에서 아이디를 확인하세요.")
-    username = username.strip()
-    today = datetime.now().strftime("%Y-%m-%d")
-    # Search by the exact member ID. The default attendance page only renders
-    # a short first page of users, so scanning it can miss an already-attended account.
-    selected_day = datetime.strptime(today, "%Y-%m-%d")
-    # The search endpoint can otherwise return a member's older attendance
-    # records while the calendar widget still displays today's date. Pin the
-    # server-side query to the exact day as well as the exact member ID.
-    attendance_url = LINFREE_ATTENDANCE_SEARCH_URL + "?" + urlencode({
-        "year": selected_day.year, "month": selected_day.month, "day": selected_day.day,
-        "sca": "", "sfl": "mb_id,1", "stx": username
-    })
-    page.goto(attendance_url, wait_until="domcontentloaded", timeout=30000)
-    page.wait_for_timeout(1000)
+        raise RuntimeError("린프리: 출석에 필요한 계정 아이디가 저장되어 있지 않습니다.")
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("린프리: 출석 실행 전 사용자 요청으로 작업이 취소되었습니다.")
 
-    # The live board exposes its selected day as #selectdate. Never infer that
-    # an old attendance list belongs to today.
-    date_field = page.locator("#selectdate").first
-    if not date_field.count():
-        raise RuntimeError("린프리: 출석부 날짜 표시(#selectdate)를 찾지 못했습니다.")
-    board_date = (date_field.get_attribute("value") or "").strip()
-    if board_date != today:
-        raise RuntimeError(f"린프리: 출석부 날짜가 오늘({today})과 다릅니다({board_date or '날짜 없음'}). 출석 여부를 안전하게 판별할 수 없습니다.")
+    page.goto(LINFREE_ATTENDANCE_URL, wait_until="domcontentloaded", timeout=30000)
+    page.wait_for_timeout(1200)
+    diagnostics = _linfree_attendance_page_diagnostics(page)
+    if not diagnostics["login_visible"]:
+        raise RuntimeError(
+            "린프리: 출석 페이지에서 로그인 상태를 확인하지 못했습니다. "
+            f"페이지={diagnostics['url']} · 로그인 화면={diagnostics['login_prompt_visible']} · "
+            f"보안 확인 화면={diagnostics['access_challenge_visible']}"
+        )
 
-    def has_today_attendance():
-        links = page.locator('a[href*="profile.php?mb_id="]')
-        for i in range(min(links.count(), 500)):
-            item = links.nth(i)
-            try:
-                href = item.get_attribute("href") or ""
-                member_id = (parse_qs(urlparse(href).query).get("mb_id") or [""])[0]
-                if member_id.casefold() != username.casefold():
-                    continue
-                row = item.locator(
-                    "xpath=ancestor::div[contains(concat(' ',normalize-space(@class),' '),' attend_info_box ')][1]"
-                )
-                row_text = re.sub(r"\s+", " ", row.inner_text(timeout=1500) or "")
-                if "지급 완료" in row_text and re.search(r"100\s*P", row_text, re.I):
-                    return True
-            except Exception:
-                continue
-        return False
+    button, button_selector, button_label = _linfree_attendance_submit_control(page)
+    if button is None:
+        raise RuntimeError(
+            "린프리: 출석 버튼을 찾지 못했습니다. "
+            f"페이지={diagnostics['url']} · 출석 문구={diagnostics['attendance_text_visible']}"
+        )
 
-    state_file = Path(state_path) if state_path else None
-    state = {}
-    if state_file:
-        try:
-            state = json.loads(state_file.read_text(encoding="utf-8"))
-            if not isinstance(state, dict):
-                state = {}
-        except (OSError, ValueError, TypeError):
-            state = {}
-
-    def save_state(confirmed_at, settled):
-        if not state_file:
-            return
-        try:
-            state_file.parent.mkdir(parents=True, exist_ok=True)
-            payload = {
-                "schema": 3, "username": username, "date": today,
-                "confirmed_at": confirmed_at, "settled": bool(settled),
-                "updated_at": time.time()
-            }
-            temporary = state_file.with_suffix(state_file.suffix + ".tmp")
-            temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(temporary, state_file)
-        except OSError as exc:
-            log(f"린프리 출석 상태 저장 실패: {str(exc)[:120]}")
-
-    attendance_was_present = has_today_attendance()
-    attendance_confirmed = attendance_was_present
-    if attendance_confirmed:
-        log("린프리: 오늘 날짜의 계정별 출석 및 100P 지급 내역 확인됨")
-    else:
-        # /attendance is the member/date search page, not the page containing
-        # the actual attendance submit control. Navigate to the Gnuboard
-        # attendance board before locating and clicking its submit button.
-        page.goto(LINFREE_ATTENDANCE_URL, wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(1200)
-        diagnostics = _linfree_attendance_page_diagnostics(page)
-        if not diagnostics["login_visible"]:
-            raise RuntimeError(
-                "린프리: 출석 게시판에서 로그인 상태를 확인하지 못했습니다. "
-                "홈페이지 로그인은 확인됐더라도 출석 페이지에서 세션이 풀렸거나 로그인 페이지로 이동했을 수 있습니다. "
-                f"페이지={diagnostics['url']} · 로그인 화면={diagnostics['login_prompt_visible']} · "
-                f"보안 확인 화면={diagnostics['access_challenge_visible']}"
-            )
-        button, button_selector, button_label = _linfree_attendance_submit_control(page)
-        if button is None:
-            raise RuntimeError(
-                "린프리: 출석 버튼을 찾지 못했습니다. "
-                f"페이지={diagnostics['url']} · 출석 문구={diagnostics['attendance_text_visible']} · "
-                f"로그인 화면={diagnostics['login_prompt_visible']} · "
-                f"보안 확인 화면={diagnostics['access_challenge_visible']}. "
-                "사이트 테마의 실제 버튼/폼 구조를 추가 확인해야 합니다."
-            )
-        log(f"린프리: 출석 버튼 확인 · selector={button_selector} · label={button_label or '(텍스트 없음)'} · 클릭 실행")
-        clicked = False
-        try:
-            with page.expect_response(
-                lambda response: "write_update.php" in response.url and response.request.method == "POST",
-                timeout=25000
-            ) as response_info:
-                button.click(timeout=8000)
-                clicked = True
-            response = response_info.value
-            if response.status >= 400:
-                raise RuntimeError(f"린프리 출석 요청 HTTP 오류: {response.status}")
-            log(f"린프리: 출석 제출 응답 수신 (HTTP {response.status})")
-        except Exception as exc:
-            if "HTTP 오류" in str(exc):
-                raise
-            if not clicked:
-                raise RuntimeError(
-                    "린프리: 출석 버튼 클릭 동작 자체가 실패했습니다. "
-                    f"selector={button_selector} · label={button_label or '(텍스트 없음)'} · "
-                    f"원인={str(exc)[:180]}"
-                ) from exc
-            log(f"린프리: 클릭은 실행됐지만 제출 응답을 받지 못해 출석 내역을 재조회합니다 ({str(exc)[:120]})")
-
-        try:
-            page.wait_for_load_state("domcontentloaded", timeout=10000)
-        except Exception:
-            pass
-        page.goto(attendance_url, wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(1200)
-        date_field = page.locator("#selectdate").first
-        board_date = (date_field.get_attribute("value") or "").strip() if date_field.count() else ""
-        if board_date != today or not has_today_attendance():
-            raise RuntimeError("린프리: 출석 버튼을 눌렀지만 오늘 날짜의 본인 계정 및 100P 지급 내역을 확인하지 못했습니다. 중복 출석/포인트 오류 방지를 위해 게시를 중단합니다.")
-        log("린프리: 오늘 출석 및 본인 계정 100P 지급 확인")
-        attendance_confirmed = True
-
-    if not attendance_confirmed:
-        raise RuntimeError("린프리: 오늘 출석 여부가 확인되지 않아 게시를 중단합니다.")
-
-    same_day_state = (
-        state.get("schema") == 3
-        and str(state.get("username", "")).casefold() == username.casefold()
-        and state.get("date") == today
-    )
-    if same_day_state and state.get("settled") is True:
-        log("린프리: 오늘 출석 및 대기 완료 기록 확인됨 · 추가 대기 생략")
-        return False
-
-    # If attendance was completed outside this app, its exact completion time
-    # is unknown, so use the normal 60-second settlement window once.
-    now_epoch = time.time()
-    if attendance_was_present and not same_day_state:
-        log(f"린프리: 기존 출석 100P 확인 · 완료 시각 미확인으로 {wait_seconds}초 대기부터 시작")
+    log(f"린프리: 출석 버튼 클릭 · selector={button_selector} · label={button_label or '(텍스트 없음)'}")
+    clicked = False
     try:
-        confirmed_at = float(state.get("confirmed_at")) if same_day_state else now_epoch
-    except (TypeError, ValueError):
-        confirmed_at = now_epoch
-    if not same_day_state:
-        save_state(confirmed_at, False)
+        with page.expect_response(
+            lambda response: "write_update.php" in response.url and response.request.method == "POST",
+            timeout=25000
+        ) as response_info:
+            button.click(timeout=8000)
+            clicked = True
+        response = response_info.value
+        if response.status >= 400:
+            raise RuntimeError(f"린프리 출석 요청 HTTP 오류: {response.status}")
+        log(f"린프리: 출석 submit 응답 수신 (HTTP {response.status})")
+    except Exception as exc:
+        if "HTTP 오류" in str(exc):
+            raise
+        if not clicked:
+            raise RuntimeError(
+                f"린프리: 출석 버튼 클릭 실패 · selector={button_selector} · 원인={str(exc)[:180]}"
+            ) from exc
+        log("린프리: 버튼 클릭은 실행됨 · 메인 페이지 포인트로 결과 확인")
 
-    elapsed = max(0.0, now_epoch - confirmed_at)
-    remaining_wait = max(0, int(wait_seconds - elapsed))
-    if remaining_wait:
-        log(f"린프리 진행 상태: 출석 확인 완료 · 남은 최소 대기 {remaining_wait}초")
-    else:
-        log("린프리: 기존 출석 시점 기준 최소 대기 시간 경과 확인 · 대기 생략")
-    deadline = time.monotonic() + remaining_wait
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("린프리: 출석 요청 후 사용자 요청으로 작업이 취소되었습니다.")
+    page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
+    page.wait_for_timeout(700)
+    points = _linfree_current_points(page)
+    if points != 200:
+        raise RuntimeError(
+            f"린프리 출석 실패: 출석 버튼 클릭 후 메인 페이지 포인트가 {points if points is not None else '판독 불가'}P입니다. "
+            "200P가 확인되지 않아 게시글 작성을 중단합니다."
+        )
+    log("린프리: 메인 페이지 200P 확인 · 출석 성공")
+
+    total_wait = max(60, min(90, int(wait_seconds) + int(settle_buffer_seconds)))
+    deadline = time.monotonic() + total_wait
     while time.monotonic() < deadline:
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("린프리: 출석 후 대기 중 사용자 요청으로 작업이 취소되었습니다.")
         if page.is_closed():
-            raise RuntimeError("린프리: 출석 후 포인트 반영 대기 중 브라우저가 종료되었습니다.")
+            raise RuntimeError("린프리: 출석 후 대기 중 브라우저가 종료되었습니다.")
         remaining = deadline - time.monotonic()
-        log(f"린프리 진행 상태: 출석 확인 완료 · 게시 전 대기 중 ({max(0, int(remaining))}초 남음)")
         page.wait_for_timeout(max(100, min(5000, int(remaining * 1000))))
-
-    # 60 seconds is only the minimum. Add a short settlement buffer, then wait
-    # for the attendance page's network activity to settle before opening the editor.
-    log("린프리 진행 상태: 최소 대기 완료 · 포인트 반영 및 페이지 안정화 확인 중")
-    if settle_buffer_seconds > 0 and not (same_day_state and state.get("settled") is True):
-        log(f"린프리: 최소 대기 완료. 추가 안정화 {settle_buffer_seconds}초 진행")
-        page.wait_for_timeout(settle_buffer_seconds * 1000)
-    try:
-        page.wait_for_load_state("networkidle", timeout=10000)
-    except Exception:
-        pass
-    if page.is_closed():
-        raise RuntimeError("린프리: 게시판 준비 확인 중 브라우저가 종료되었습니다.")
-    save_state(confirmed_at, True)
-    log(f"린프리: 출석 후 최소 {wait_seconds}초 + 안정화 대기 완료 기록 저장. 게시글 작성 화면 준비 확인 진행")
-    return not attendance_was_present
+    log(f"린프리: 200P 확인 후 {total_wait}초 대기 완료 · 게시글 작성 진행")
+    return True
 
 def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None, attendance_state_path=None, initial_linfree_points=None, linfree_points_allowed=None):
     original_page = page
@@ -1567,37 +1454,10 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
         # The worker reuses one Edge tab across boards; load Linfree home first.
         page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
         page.wait_for_timeout(800)
-        initial_points = initial_linfree_points if initial_linfree_points is not None else _linfree_current_points(page)
-        if initial_points is None:
-            log("린프리: 로그인 직후 MP 잔액 판독 실패 · 출석 완료 여부와 실제 잔액을 별도로 검증")
-        else:
-            log(f"린프리: 로그인 직후 MP {initial_points}P 확인 · 게시 가능 여부와 무관하게 오늘 출석체크 필수 실행")
-        # Login reward and attendance reward are separate. Always perform or
-        # verify today's attendance before posting, even when the current balance
-        # appears sufficient; the daily attendance reward is mandatory.
-        newly_attended = _linfree_attendance(
-            page, account_username, log, wait_seconds=60, settle_buffer_seconds=5,
+        _linfree_attendance(
+            page, account_username, log, wait_seconds=60, settle_buffer_seconds=15,
             cancel_event=cancel_event, state_path=attendance_state_path
         )
-        # Attendance is not proof that the post fee is covered. Re-read the
-        # real account balance after the attendance request has settled.
-        page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(500)
-        settled_points = _linfree_current_points(page)
-        if settled_points is None:
-            raise RuntimeError("린프리: 출석 후 실제 포인트 잔액을 읽지 못했습니다. 게시를 중단합니다.")
-        log(f"린프리: 출석 후 실제 MP 잔액 {settled_points}P 재확인")
-        expected_minimum = (initial_points + 100) if newly_attended and initial_points is not None else 200
-        if settled_points < expected_minimum:
-            if newly_attended:
-                raise RuntimeError(
-                    f"린프리 출석 실패: 출석 전 {initial_points if initial_points is not None else '미확인'}P, "
-                    f"출석 후 {settled_points}P. 출석 보상 100P 증가가 확인되지 않아 게시를 중단합니다."
-                )
-            raise RuntimeError(
-                f"린프리 포인트 부족: 오늘 출석은 이미 확인됐지만 현재 {settled_points}P, "
-                f"글쓰기 필요 200P. 추가 {200 - settled_points}P가 필요합니다."
-            )
     if site == "오락실":
         # Hide known ad overlays, but preserve same-origin popup windows because
         # the editor's photo/file button may open its uploader in a popup.
