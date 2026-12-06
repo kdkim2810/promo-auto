@@ -966,13 +966,13 @@ def _attach_image(page, image_path, site, log=None):
                 )
                 if expected not in names:
                     continue
-                belongs = item.evaluate(
-                    "(el) => !!el.form && el.form.contains(document.querySelector('input[name=title],input#title,input[name=wr_subject]'))"
-                )
-                if belongs:
-                    if log:
-                        log(f"{site}: Rhymix 게시글 폼의 파일 첨부란에 이미지 직접 선택 확인")
-                    return True
+                # This input was found inside the form that owns the title field.
+                # Treat the selected filename as authoritative even if Rhymix's
+                # dynamically generated form relationship check is inconsistent;
+                # falling through would attach the same image again via CHEditor.
+                if log:
+                    log(f"{site}: Rhymix 게시글 폼의 파일 첨부란에 이미지 직접 선택 확인")
+                return True
         except Exception as exc:
             if log:
                 log(f"{site}: 직접 파일 첨부 방식 사용 불가, 에디터 이미지 버튼 방식으로 전환 ({str(exc)[:100]})")
@@ -1515,7 +1515,7 @@ def _linfree_attendance(page, username, log, wait_seconds=300, cancel_event=None
     )
     if same_day_state and state.get("settled") is True:
         log("린프리: 오늘 출석 및 대기 완료 기록 확인됨 · 추가 대기 생략")
-        return
+        return False
 
     # If attendance was completed outside this app, its exact completion time
     # is unknown, so use the normal 60-second settlement window once.
@@ -1559,6 +1559,7 @@ def _linfree_attendance(page, username, log, wait_seconds=300, cancel_event=None
         raise RuntimeError("린프리: 게시판 준비 확인 중 브라우저가 종료되었습니다.")
     save_state(confirmed_at, True)
     log(f"린프리: 출석 후 최소 {wait_seconds}초 + 안정화 대기 완료 기록 저장. 게시글 작성 화면 준비 확인 진행")
+    return not attendance_was_present
 
 def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None, attendance_state_path=None, initial_linfree_points=None, linfree_points_allowed=None):
     original_page = page
@@ -1567,34 +1568,36 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
         page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
         page.wait_for_timeout(800)
         initial_points = initial_linfree_points if initial_linfree_points is not None else _linfree_current_points(page)
-        can_post_without_attendance = (
-            bool(linfree_points_allowed) if linfree_points_allowed is not None
-            else initial_points is not None and initial_points >= 200
-        )
-        if can_post_without_attendance:
-            log(f"린프리: 로그인 후 MP {initial_points}P 확인 · 게시 가능 플래그 참 · 출석 없이 바로 게시글 작성")
+        if initial_points is None:
+            log("린프리: 로그인 직후 MP 잔액 판독 실패 · 출석 완료 여부와 실제 잔액을 별도로 검증")
         else:
-            if initial_points is None:
-                log("린프리: 로그인 직후 MP 잔액을 판독하지 못함 · 안전하게 출석 절차부터 진행")
-            else:
-                log(f"린프리: 로그인 직후 MP {initial_points}P 확인 · 출석부터 진행")
-            _linfree_attendance(
-                page, account_username, log, wait_seconds=300, settle_buffer_seconds=5,
-                cancel_event=cancel_event, state_path=attendance_state_path
-            )
-            # Attendance is not proof that the post fee is covered. Re-read the
-            # real account balance on the homepage after attendance settlement.
-            page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
-            page.wait_for_timeout(500)
-            settled_points = _linfree_current_points(page)
-            if settled_points is None:
-                raise RuntimeError("린프리: 출석 후 실제 포인트 잔액을 읽지 못했습니다. 게시를 중단합니다.")
-            log(f"린프리: 출석 후 실제 MP 잔액 {settled_points}P 재확인")
-            if settled_points < 200:
+            log(f"린프리: 로그인 직후 MP {initial_points}P 확인 · 게시 가능 여부와 무관하게 오늘 출석체크 필수 실행")
+        # Login reward and attendance reward are separate. Always perform or
+        # verify today's attendance before posting, even when the current balance
+        # appears sufficient; the daily attendance reward is mandatory.
+        newly_attended = _linfree_attendance(
+            page, account_username, log, wait_seconds=60, settle_buffer_seconds=5,
+            cancel_event=cancel_event, state_path=attendance_state_path
+        )
+        # Attendance is not proof that the post fee is covered. Re-read the
+        # real account balance after the attendance request has settled.
+        page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(500)
+        settled_points = _linfree_current_points(page)
+        if settled_points is None:
+            raise RuntimeError("린프리: 출석 후 실제 포인트 잔액을 읽지 못했습니다. 게시를 중단합니다.")
+        log(f"린프리: 출석 후 실제 MP 잔액 {settled_points}P 재확인")
+        expected_minimum = (initial_points + 100) if newly_attended and initial_points is not None else 200
+        if settled_points < expected_minimum:
+            if newly_attended:
                 raise RuntimeError(
-                    f"린프리 포인트 부족: 출석 후 현재 {settled_points}P, 글쓰기 필요 200P. "
-                    f"추가 {200 - settled_points}P가 필요합니다. 포인트 충전 전에는 게시하지 않습니다."
+                    f"린프리 출석 실패: 출석 전 {initial_points if initial_points is not None else '미확인'}P, "
+                    f"출석 후 {settled_points}P. 출석 보상 100P 증가가 확인되지 않아 게시를 중단합니다."
                 )
+            raise RuntimeError(
+                f"린프리 포인트 부족: 오늘 출석은 이미 확인됐지만 현재 {settled_points}P, "
+                f"글쓰기 필요 200P. 추가 {200 - settled_points}P가 필요합니다."
+            )
     if site == "오락실":
         # Hide known ad overlays, but preserve same-origin popup windows because
         # the editor's photo/file button may open its uploader in a popup.
