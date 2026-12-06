@@ -1369,7 +1369,7 @@ def _linfree_attendance_page_diagnostics(page):
     }
 
 
-def _linfree_attendance(page, username, log, wait_seconds=300, cancel_event=None, settle_buffer_seconds=5, state_path=None):
+def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None, settle_buffer_seconds=5, state_path=None):
     if not username or not username.strip():
         raise RuntimeError("린프리: 출석 확인에 필요한 계정 아이디가 저장되어 있지 않습니다. 계정 설정에서 아이디를 확인하세요.")
     username = username.strip()
