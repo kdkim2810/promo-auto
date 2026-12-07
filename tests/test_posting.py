@@ -537,3 +537,43 @@ class SiteSpecificBodyTests(unittest.TestCase):
             posting._normalize_body_text("  디스코드\n 바로가기  "),
             "디스코드 바로가기"
         )
+
+
+class FreeWorldUploadRetryTests(unittest.TestCase):
+    def test_upload_is_attempted_once_when_first_image_appears_after_ten_seconds(self):
+        attempts = []
+        waits = []
+        visible = [True]
+        result = posting._freeworld_upload_with_retry(
+            lambda: attempts.append("upload"),
+            waits.append,
+            lambda: visible[0],
+        )
+        self.assertTrue(result)
+        self.assertEqual(attempts, ["upload"])
+        self.assertEqual(waits, [10000])
+
+    def test_retries_same_upload_once_only_when_image_is_still_missing(self):
+        attempts = []
+        waits = []
+        states = iter([False, True])
+        result = posting._freeworld_upload_with_retry(
+            lambda: attempts.append("same-input"),
+            waits.append,
+            lambda: next(states),
+        )
+        self.assertTrue(result)
+        self.assertEqual(attempts, ["same-input", "same-input"])
+        self.assertEqual(waits, [10000, 10000])
+
+    def test_stops_after_second_ten_second_check_without_third_upload(self):
+        attempts = []
+        waits = []
+        result = posting._freeworld_upload_with_retry(
+            lambda: attempts.append("same-input"),
+            waits.append,
+            lambda: False,
+        )
+        self.assertFalse(result)
+        self.assertEqual(attempts, ["same-input", "same-input"])
+        self.assertEqual(waits, [10000, 10000])
