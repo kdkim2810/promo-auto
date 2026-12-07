@@ -903,6 +903,26 @@ def _find_image_confirm(context):
                 continue
     return None,None
 
+def _freeworld_upload_with_retry(upload_once, wait, confirmed, log=None):
+    """Upload once, wait 10 seconds, and retry the same input at most once."""
+    for attempt in (1, 2):
+        try:
+            upload_once()
+        except Exception as exc:
+            if log:
+                log(f"프리월드: 사진 업로드 {attempt}차 시도 중 오류 ({str(exc)[:120]})")
+        wait(10000)
+        if confirmed():
+            if log:
+                log(f"프리월드: 사진 업로드 {attempt}차 시도 후 반영 확인")
+            return True
+        if attempt == 1 and log:
+            log("프리월드: 첫 업로드 후 10초 경과 · 사진 미반영 확인, 동일 입력란으로 1회 재시도")
+    if log:
+        log("프리월드: 재시도 후에도 사진 반영 확인 실패 · 추가 업로드 중단")
+    return False
+
+
 def _attach_image(page, image_path, site, log=None):
     def report(reason):
         message = f"{site}: 이미지 업로드 안함 | {reason}"
@@ -995,8 +1015,8 @@ def _attach_image(page, image_path, site, log=None):
 
     upload_dialog_processed = False
 
-    def attach_freeworld_form_file():
-        """Prefer Rhymix's ordinary post-form file input; no editor popup or scrolling."""
+    def find_freeworld_form_file_input():
+        """Find one Rhymix post-form image input; never cycle through multiple inputs."""
         if site != "프리월드":
             return None
         title_field = page.locator('input[name="title"], input#title, input[name="wr_subject"]').first
@@ -1014,22 +1034,10 @@ def _attach_image(page, image_path, site, log=None):
                     "image", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", "*/*"
                 )):
                     continue
-                item.set_input_files(str(image), timeout=15000)
-                names = item.evaluate(
-                    "(el) => Array.from(el.files || []).map(f => f.name.toLowerCase())"
-                )
-                if expected not in names:
-                    continue
-                # This input was found inside the form that owns the title field.
-                # Treat the selected filename as authoritative even if Rhymix's
-                # dynamically generated form relationship check is inconsistent;
-                # falling through would attach the same image again via CHEditor.
-                if log:
-                    log(f"{site}: Rhymix 게시글 폼의 파일 첨부란에 이미지 직접 선택 확인")
-                return True
+                return item
         except Exception as exc:
             if log:
-                log(f"{site}: 직접 파일 첨부 방식 사용 불가, 에디터 이미지 버튼 방식으로 전환 ({str(exc)[:100]})")
+                log(f"{site}: 게시글 폼 이미지 입력란 탐색 실패 ({str(exc)[:100]})")
         return None
 
     def attach_oraksil_form_file():
@@ -1208,20 +1216,34 @@ def _attach_image(page, image_path, site, log=None):
     if oraksil_attachment is False:
         return report("오락실 파일 0 입력란에 파일 선택은 됐지만 게시글 첨부 소속을 확인하지 못함")
 
-    # FreeWorld/Rhymix: first use the normal file input in the post form.
-    # This is the preferred path and avoids editor popups and scroll-triggering clicks.
-    direct_attachment = attach_freeworld_form_file()
-    if direct_attachment is True:
-        # Rhymix can update its attachment UI asynchronously. Give the server/UI
-        # a full 15-second window, then verify the selected file is still bound
-        # to this post form. Never fall through to the editor uploader for the
-        # same image after the first upload path has been initiated.
-        page.wait_for_timeout(15000)
-        if file_belongs_to_post_form(page) or editor_preview():
-            if log:
-                log(f"{site}: 사진 첨부 반영 대기 15초 완료 · 동일 이미지 중복 업로드 방지")
+    # FreeWorld/Rhymix: use exactly one post-form input. If the image is still
+    # absent after 10 seconds, retry that same input once; never probe another
+    # file input or fall through to CHEditor after an upload has started.
+    freeworld_input = find_freeworld_form_file_input()
+    if freeworld_input is not None:
+        def upload_same_freeworld_input():
+            freeworld_input.set_input_files(str(image), timeout=15000)
+
+        def freeworld_image_visible():
+            if editor_preview():
+                return True
+            try:
+                body = (page.locator("body").inner_text(timeout=1000) or "").casefold()
+                if expected in body:
+                    return True
+            except Exception:
+                pass
+            return False
+
+        attached = _freeworld_upload_with_retry(
+            upload_same_freeworld_input,
+            page.wait_for_timeout,
+            freeworld_image_visible,
+            log=log,
+        )
+        if attached:
             return True
-        return report("첫 사진 첨부 후 15초 대기했지만 게시글 폼 반영을 확인하지 못함 · 중복 업로드는 실행하지 않음")
+        return report("프리월드 사진 업로드 2회 시도 후에도 반영 확인 실패")
 
     # Click the editor's own photo/file toolbar control only when no direct
     # post-form attachment input exists. Do not navigate to unrelated pages.
