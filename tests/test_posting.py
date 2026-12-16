@@ -341,6 +341,11 @@ class CaptchaStateTests(unittest.TestCase):
         self.assertTrue(posting._captcha_visible(page))
         self.assertFalse(posting._captcha_satisfied(page))
 
+    def test_freebene_string_entry_prompt_is_detected_as_manual_challenge(self):
+        page = FakeCaptchaPage("게시글 작성 표시된 문자를 입력하세요")
+        self.assertTrue(posting._captcha_visible(page))
+        self.assertFalse(posting._captcha_satisfied(page))
+
     def test_uncertain_submission_is_distinct_from_pre_submit_failure(self):
         self.assertTrue(issubclass(posting.PostSubmissionUncertain, RuntimeError))
 
