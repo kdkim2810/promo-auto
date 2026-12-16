@@ -65,8 +65,12 @@ PROMO_BODY = """☀️거상 프리서버 ☀️현존 최신팩!☑️상도기
 
 👉 디스코드 바로가기: https://discord.gg/VkWqG93gzW"""
 
-CAPTCHA_MARKERS = ("captcha", "recaptcha", "hcaptcha", "turnstile",
-                   "사람인지 확인", "자동등록방지", "보안문자", "봇이 아닙니다")
+CAPTCHA_MARKERS = (
+    "captcha", "recaptcha", "hcaptcha", "turnstile",
+    "사람인지 확인", "자동등록방지", "보안문자", "봇이 아닙니다",
+    "문자열 입력", "문자 입력", "표시된 문자를 입력", "아래 문자를 입력",
+    "이미지의 문자", "이미지에 표시된 문자",
+)
 
 
 def _visible(locator):
@@ -514,7 +518,10 @@ def _captcha_visible(page):
     selectors = (
         'iframe[src*="captcha"], iframe[src*="recaptcha"], iframe[src*="hcaptcha"], '
         'iframe[src*="turnstile"], .g-recaptcha, .h-captcha, .cf-turnstile, '
-        '.captcha, #captcha, input[name*="captcha"]'
+        '.captcha, #captcha, input[name*="captcha"], '
+        'input[placeholder*="문자"], input[aria-label*="문자"], '
+        'input[name*="문자"], input[name*="string"], input[placeholder*="string"], '
+        'input[name*="code"], input[placeholder*="code"]'
     )
     for frame in page.frames:
         try:
@@ -1632,11 +1639,13 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
     else:
         log(f"{site}: 이미지 업로드 안함 - 이미지 없이 게시 진행")
 
-    # Hand Linfree's visible CAPTCHA input to the operator immediately.
-    # Avoid the former fixed 8s + networkidle + generic 20s delay.
-    if site == "린프리":
+    # Freebene now presents a visible string-entry challenge on the write form.
+    # Hand it to the operator immediately, just like Linfree's manual CAPTCHA flow.
+    # The challenge is never solved or bypassed by the app; the user enters it in Edge.
+    if site in ("프리베네", "린프리"):
+        stage = "등록 전 문자열 입력" if site == "프리베네" else "등록 전 보안문자 입력"
         _human_checkpoint(
-            page, checkpoint, site, "등록 전 보안문자 입력",
+            page, checkpoint, site, stage,
             timeout_seconds=240, force_manual=True, cancel_event=cancel_event,
             prompt_after_seconds=0
         )
