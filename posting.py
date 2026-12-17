@@ -70,6 +70,7 @@ CAPTCHA_MARKERS = (
     "사람인지 확인", "자동등록방지", "보안문자", "봇이 아닙니다",
     "문자열 입력", "문자 입력", "표시된 문자를 입력", "아래 문자를 입력",
     "이미지의 문자", "이미지에 표시된 문자",
+    "사용자가 인간인지 확인", "보안 검사를 완료", "보안 검사",
 )
 
 
@@ -80,7 +81,7 @@ def _visible(locator):
         return False
 
 
-def _find_write_page(page, board_url):
+def _find_write_page(page, board_url, checkpoint=None, cancel_event=None, site=None):
     # Keep the most recent JS alert text so a server-side rejection is not
     # misreported as a missing button after the browser accepts the alert.
     if not getattr(page, "_promo_dialog_capture_installed", False):
@@ -122,6 +123,33 @@ def _find_write_page(page, board_url):
         page.wait_for_load_state("networkidle", timeout=2500)
     except Exception:
         pass
+
+    # Freebene may place a human-verification interstitial directly on the
+    # write route before the editor exists. Hand it to the user in Edge, then
+    # wait for the interstitial and any follow-on challenge to clear.
+    if site == "프리베네" and _captcha_visible(page):
+        if checkpoint is None:
+            raise RuntimeError("프리베네: 접속 전 보안 확인이 감지됐지만 수동 확인 콜백이 없습니다.")
+        _human_checkpoint(
+            page, checkpoint, site, "접속 전 보안 검사", timeout_seconds=240,
+            force_manual=True, cancel_event=cancel_event, prompt_after_seconds=0
+        )
+        deadline = time.monotonic() + 240
+        while time.monotonic() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("프리베네: 접속 보안 확인 중 작업이 취소되었습니다.")
+            if page.is_closed():
+                raise RuntimeError("프리베네: 접속 보안 확인 중 브라우저가 종료되었습니다.")
+            if not _captcha_visible(page):
+                break
+            page.wait_for_timeout(500)
+        else:
+            raise TimeoutError("프리베네: 접속 전 보안 확인이 240초 안에 완료되지 않았습니다.")
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=5000)
+        except Exception:
+            pass
+        page.wait_for_timeout(500)
 
     subject_selector = (
         'input[name="wr_subject"], input#wr_subject, '
@@ -537,7 +565,8 @@ def _captcha_visible(page):
 def _challenge_text_visible(page):
     markers = (
         "verify you are human", "checking your browser", "complete the security check",
-        "사람인지 확인", "자동등록방지", "보안문자", "봇이 아닙니다",
+        "사람인지 확인", "사용자가 인간인지 확인", "보안 검사를 완료", "보안 검사",
+        "자동등록방지", "보안문자", "봇이 아닙니다",
         "인증을 완료", "인증번호를 입력", "보안코드"
     )
     try:
@@ -1611,7 +1640,9 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
             except Exception:
                 pass
         page.on("popup", close_external_ad_popup)
-    page = _find_write_page(page, board_url)
+    page = _find_write_page(
+        page, board_url, checkpoint=checkpoint, cancel_event=cancel_event, site=site
+    )
     if not _fill_first(page, [
         'input[name="wr_subject"]', 'input#wr_subject',
         'input[name="subject"]', 'input[name="title"]',
