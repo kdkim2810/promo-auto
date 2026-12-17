@@ -346,6 +346,14 @@ class CaptchaStateTests(unittest.TestCase):
         self.assertTrue(posting._captcha_visible(page))
         self.assertFalse(posting._captcha_satisfied(page))
 
+    def test_freebene_human_verification_interstitial_is_detected(self):
+        page = FakeCaptchaPage(
+            "사용자가 인간인지 확인 계속하기 전에 보안 검사를 완료하세요 "
+            "이 단계는 사용자가 봇이 아님을 확인하여 계정을 보호합니다 시작"
+        )
+        self.assertTrue(posting._captcha_visible(page))
+        self.assertFalse(posting._captcha_satisfied(page))
+
     def test_uncertain_submission_is_distinct_from_pre_submit_failure(self):
         self.assertTrue(issubclass(posting.PostSubmissionUncertain, RuntimeError))
 
