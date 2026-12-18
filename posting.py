@@ -124,35 +124,7 @@ def _find_write_page(page, board_url, checkpoint=None, cancel_event=None, site=N
     except Exception:
         pass
 
-    # The Freebene challenge appears AFTER the user clicks the board's write
-    # button (on /etc/write), not necessarily on the board landing page.
-    # Reuse this handler both here and immediately after every write navigation.
-    def handle_freebene_interstitial(target):
-        if site != "프리베네" or not _captcha_visible(target):
-            return False
-        if checkpoint is None:
-            raise RuntimeError("프리베네: 글쓰기 화면의 보안 확인이 감지됐지만 수동 확인 콜백이 없습니다.")
-        _human_checkpoint(
-            target, checkpoint, site, "글쓰기 화면 보안 검사", timeout_seconds=240,
-            force_manual=True, cancel_event=cancel_event, prompt_after_seconds=0
-        )
-        deadline = time.monotonic() + 240
-        while time.monotonic() < deadline:
-            if cancel_event is not None and cancel_event.is_set():
-                raise RuntimeError("프리베네: 글쓰기 화면 보안 확인 중 작업이 취소되었습니다.")
-            if target.is_closed():
-                raise RuntimeError("프리베네: 글쓰기 화면 보안 확인 중 브라우저가 종료되었습니다.")
-            if not _captcha_visible(target):
-                try:
-                    target.wait_for_load_state("domcontentloaded", timeout=5000)
-                except Exception:
-                    pass
-                target.wait_for_timeout(500)
-                return True
-            target.wait_for_timeout(500)
-        raise TimeoutError("프리베네: 글쓰기 화면 보안 확인이 240초 안에 완료되지 않았습니다.")
-
-    handle_freebene_interstitial(page)
+    _handle_freebene_interstitial(page, checkpoint, cancel_event)
 
     subject_selector = (
         'input[name="wr_subject"], input#wr_subject, '
@@ -192,7 +164,7 @@ def _find_write_page(page, board_url, checkpoint=None, cancel_event=None, site=N
             pass
         # Critical: Freebene's human-check interstitial is shown by the write
         # button navigation. Detect and hand it off before searching for editor fields.
-        handle_freebene_interstitial(target)
+        _handle_freebene_interstitial(target, checkpoint, cancel_event)
         try:
             target.locator(subject_selector).first.wait_for(state="visible", timeout=6000)
         except Exception:
@@ -673,6 +645,33 @@ def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240, force_
                     return
                 return
     raise TimeoutError(f"{site}: 자동 인증 대기 후에도 인증 완료 상태를 확인하지 못했습니다.")
+
+
+def _handle_freebene_interstitial(page, checkpoint, cancel_event=None):
+    """Handle Freebene's human-verification interstitial on the write route."""
+    if not _captcha_visible(page):
+        return False
+    if checkpoint is None:
+        raise RuntimeError("프리베네: 글쓰기 화면의 보안 확인이 감지됐지만 수동 확인 콜백이 없습니다.")
+    _human_checkpoint(
+        page, checkpoint, "프리베네", "글쓰기 화면 보안 검사", timeout_seconds=240,
+        force_manual=True, cancel_event=cancel_event, prompt_after_seconds=0
+    )
+    deadline = time.monotonic() + 240
+    while time.monotonic() < deadline:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("프리베네: 글쓰기 화면 보안 확인 중 작업이 취소되었습니다.")
+        if page.is_closed():
+            raise RuntimeError("프리베네: 글쓰기 화면 보안 확인 중 브라우저가 종료되었습니다.")
+        if not _captcha_visible(page):
+            try:
+                page.wait_for_load_state("domcontentloaded", timeout=5000)
+            except Exception:
+                pass
+            page.wait_for_timeout(500)
+            return True
+        page.wait_for_timeout(500)
+    raise TimeoutError("프리베네: 글쓰기 화면 보안 확인이 240초 안에 완료되지 않았습니다.")
 
 
 def _submit_button(page):
@@ -1598,6 +1597,25 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
     log(f"린프리: 200P 확인 후 {total_wait}초 대기 완료 · 게시글 작성 진행")
     return True
 
+def _linfree_prepare_for_post(page, username, log, cancel_event=None, state_path=None):
+    """Skip attendance and cooldown when the logged-in account already has 200P."""
+    page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
+    page.wait_for_timeout(800)
+    points = _linfree_current_points(page)
+    if points == 200:
+        log("린프리: 로그인 상태에서 기존 200P 확인 · 출석 및 대기 생략 · 바로 글작성 진행")
+        return False
+    if points is None:
+        log("린프리: 메인 페이지 보유 포인트 판독 불가 · 출석 절차로 확인")
+    else:
+        log(f"린프리: 메인 페이지 현재 포인트 {points}P · 출석 절차 진행")
+    _linfree_attendance(
+        page, username, log, wait_seconds=60, settle_buffer_seconds=15,
+        cancel_event=cancel_event, state_path=state_path
+    )
+    return True
+
+
 def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None, attendance_state_path=None, initial_linfree_points=None, linfree_points_allowed=None):
     body = _site_specific_body(site, body)
     original_page = page
@@ -1605,9 +1623,9 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
         # The worker reuses one Edge tab across boards; load Linfree home first.
         page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
         page.wait_for_timeout(800)
-        _linfree_attendance(
-            page, account_username, log, wait_seconds=60, settle_buffer_seconds=15,
-            cancel_event=cancel_event, state_path=attendance_state_path
+        _linfree_prepare_for_post(
+            page, account_username, log, cancel_event=cancel_event,
+            state_path=attendance_state_path
         )
     if site == "오락실":
         # Hide known ad overlays, but preserve same-origin popup windows because
