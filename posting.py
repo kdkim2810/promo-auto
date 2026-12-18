@@ -70,7 +70,8 @@ CAPTCHA_MARKERS = (
     "사람인지 확인", "자동등록방지", "보안문자", "봇이 아닙니다",
     "문자열 입력", "문자 입력", "표시된 문자를 입력", "아래 문자를 입력",
     "이미지의 문자", "이미지에 표시된 문자",
-    "사용자가 인간인지 확인", "보안 검사를 완료", "보안 검사",
+    "사용자가 인간인지 확인", "계속하기 전에 보안 검사를 완료하세요",
+    "사용자가 봇이 아님을 확인", "보안 검사를 완료", "보안 검사",
 )
 
 
@@ -164,6 +165,14 @@ def _find_write_page(page, board_url, checkpoint=None, cancel_event=None, site=N
             pass
         # Critical: Freebene's human-check interstitial is shown by the write
         # button navigation. Detect and hand it off before searching for editor fields.
+        # Wait briefly for the interstitial title/body to hydrate after the
+        # navigation commit; checking only once can race the page's JS render.
+        if urlparse(board_url).hostname in ("freebene.com", "www.freebene.com"):
+            challenge_deadline = time.monotonic() + 5
+            while time.monotonic() < challenge_deadline:
+                if _captcha_visible(target):
+                    break
+                target.wait_for_timeout(250)
         _handle_freebene_interstitial(target, checkpoint, cancel_event)
         try:
             target.locator(subject_selector).first.wait_for(state="visible", timeout=6000)
@@ -243,8 +252,10 @@ def _find_write_page(page, board_url, checkpoint=None, cancel_event=None, site=N
                     target_url = parsed_target._replace(
                         scheme="https", netloc="linfree.net"
                     ).geturl()
-                    page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
-                    page.wait_for_timeout(900)
+                    # Linfree can leave long requests open after navigation commits.
+                    # Inspect the destination without waiting 30s for DOMContentLoaded.
+                    page.goto(target_url, wait_until="commit", timeout=15000)
+                    page.wait_for_timeout(1200)
                     raise_if_rejected(take_dialog_message())
                     try:
                         page.wait_for_load_state("networkidle", timeout=2500)
@@ -275,7 +286,7 @@ def _find_write_page(page, board_url, checkpoint=None, cancel_event=None, site=N
             if parsed_target.hostname not in ("linfree.net", "www.linfree.net"):
                 continue
             target_url = parsed_target._replace(scheme="https", netloc="linfree.net").geturl()
-            page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
+            page.goto(target_url, wait_until="commit", timeout=15000)
             page.wait_for_timeout(1200)
             raise_if_rejected(take_dialog_message())
             try:
@@ -547,8 +558,8 @@ def _prepare_freeworld_image_insertion(page, log=None):
 
 
 def _captcha_visible(page):
-    # Freebene's human-check interstitial can expose its identifying text in
-    # the document title even when body.inner_text is empty or incomplete.
+    # Freebene sometimes changes title/body after /etc/write commits.
+    # Include its exact heading and inspect the live DOM on every poll.
     text_parts = []
     try:
         text_parts.append(page.title() or "")
@@ -1652,9 +1663,8 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
     body = _site_specific_body(site, body)
     original_page = page
     if site == "린프리":
-        # The worker reuses one Edge tab across boards; load Linfree home first.
-        page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(800)
+        # _linfree_prepare_for_post loads the homepage and checks the balance.
+        # Avoid navigating to the same homepage twice before opening the board.
         _linfree_prepare_for_post(
             page, account_username, log, cancel_event=cancel_event,
             state_path=attendance_state_path
