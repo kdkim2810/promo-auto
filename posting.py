@@ -228,7 +228,39 @@ def _find_write_page(page, board_url, checkpoint=None, cancel_event=None, site=N
         )
 
     if expected.netloc == "linfree.net":
-        # Linfree's actual board control is an anchor to /etc_freeserver/write.
+        # Exact control observed on the live Linfree board page. The skin uses
+        # utility classes rather than the generic btn_write selectors below.
+        exact_write_button = page.locator(
+            "#bo_btn_top > div > div.px-3.px-sm-0.text-right > a.btn.btn-primary.nofocus.py-1.ml-2"
+        )
+        if exact_write_button.count() and _visible(exact_write_button.first):
+            item = exact_write_button.first
+            href = item.get_attribute("href") or ""
+            if href:
+                target_url = urljoin(page.url, href)
+                parsed_target = urlparse(target_url)
+                if parsed_target.hostname in ("linfree.net", "www.linfree.net"):
+                    target_url = parsed_target._replace(
+                        scheme="https", netloc="linfree.net"
+                    ).geturl()
+                    page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
+                    page.wait_for_timeout(900)
+                    raise_if_rejected(take_dialog_message())
+                    try:
+                        page.wait_for_load_state("networkidle", timeout=2500)
+                    except Exception:
+                        pass
+                    raise_if_rejected(take_dialog_message())
+                    if has_editor(page):
+                        return page
+            else:
+                candidate = activate(item, "")
+                if has_editor(candidate):
+                    return candidate
+
+        # Keep href-based discovery as a fallback for alternate Linfree skins.
+        # The exact top button above is authoritative for the current skin.
+        # Resolve it by its destination, not guessed visible text.
         # Resolve it by its destination, not skin classes or a guessed label.
         direct_links = page.locator('a[href*="/etc_freeserver/write"]')
         for index in range(min(direct_links.count(), 20)):
