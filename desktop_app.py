@@ -734,6 +734,38 @@ class PromoAuto:
             )):
                 return "로그인 제출됨: 사이트에서 계정정보 거부"
             if controls.get("login"):
+                if name == "오락실":
+                    # Preserve a safe, value-free snapshot of the login response.
+                    # This distinguishes rejected credentials, CSRF/form errors,
+                    # and an extra verification step without exposing passwords.
+                    try:
+                        diagnostic = page.evaluate("""() => {
+                            const visible = el => {
+                                const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+                                return r.width > 0 && r.height > 0 && s.display !== 'none' &&
+                                    s.visibility !== 'hidden' && Number(s.opacity || 1) > 0;
+                            };
+                            const clean = value => String(value || '').replace(/\\s+/g, ' ').trim().slice(0, 180);
+                            return {
+                                url: location.origin + location.pathname,
+                                title: clean(document.title),
+                                text: clean(document.body?.innerText || '').slice(0, 500),
+                                fields: Array.from(document.querySelectorAll('input')).filter(visible).slice(0, 20).map(el => ({
+                                    type: el.type || '', name: el.name || '', id: el.id || '',
+                                    autocomplete: el.autocomplete || '', placeholder: clean(el.placeholder)
+                                })),
+                                forms: Array.from(document.forms).slice(0, 8).map(form => ({
+                                    action: (() => { try { const u = new URL(form.action, location.href); return u.origin + u.pathname; } catch (_) { return ''; } })(),
+                                    method: form.method || ''
+                                })),
+                                buttons: Array.from(document.querySelectorAll('button,input[type=submit],input[type=button]'))
+                                    .filter(visible).slice(0, 12).map(el => clean(el.innerText || el.value || el.getAttribute('aria-label')))
+                            };
+                        }""")
+                        details = json.dumps(diagnostic, ensure_ascii=False)
+                        return "로그인 제출 후에도 로그인 화면 유지 · 오락실 진단(비밀번호 값 제외): " + details[:1400]
+                    except Exception as diagnostic_error:
+                        return "로그인 제출 후에도 로그인 화면 유지 · 오락실 진단 수집 실패: " + str(diagnostic_error)[:180]
                 return "로그인 제출됨: 로그인 화면 유지(오류/추가인증 확인 필요)"
             return "로그인 제출 완료(홈페이지 로그인 상태 판별 불가)"
         except Exception as exc:
