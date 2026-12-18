@@ -333,7 +333,40 @@ class PromoAuto:
         except Exception:
             return False
 
+    @staticmethod
+    def _is_oraksil_visitor_gate(page):
+        try:
+            from urllib.parse import urlparse
+            path = urlparse(page.url).path.lower()
+            title = (page.title() or "").lower()
+            body = (page.locator("body").inner_text(timeout=1200) or "").lower()
+            return (
+                path == "/visitor/visitor_gate.php"
+                or "방문자 확인" in title
+                or "인증하고 사이트 입장" in body
+                or ("cloudflare" in body and "방문자 확인" in body)
+            )
+        except Exception:
+            return False
+
+    def _wait_for_oraksil_visitor_gate(self, page, timeout_seconds=90):
+        """Wait for Oraksil's automatic visitor gate redirect; it is not a login failure."""
+        deadline = time.monotonic() + timeout_seconds
+        while time.monotonic() < deadline:
+            if self.stop_event.is_set() or page.is_closed():
+                return False
+            if not self._is_oraksil_visitor_gate(page):
+                page.wait_for_timeout(1200)
+                return not self._is_oraksil_visitor_gate(page)
+            page.wait_for_timeout(1000)
+        return not self._is_oraksil_visitor_gate(page)
+
     def wait_for_site_ready(self, page, name, timeout_seconds=75):
+        if name == "오락실" and self._is_oraksil_visitor_gate(page):
+            self.set_status("오락실: 방문자 확인 자동 처리 및 메인 화면 이동 대기 중...")
+            if not self._wait_for_oraksil_visitor_gate(page, timeout_seconds=90):
+                self.write_log("오락실 | VISITOR_GATE_TIMEOUT | 방문자 확인 화면이 90초 내 자동 종료되지 않음")
+                return False
         deadline = time.monotonic() + timeout_seconds
         prompted = False
         while time.monotonic() < deadline:
@@ -602,6 +635,9 @@ class PromoAuto:
             # manually before starting the posting run.
             page.goto(home_url, wait_until="domcontentloaded", timeout=30000)
             page.wait_for_timeout(500)
+            if name == "오락실" and self._is_oraksil_visitor_gate(page):
+                if not self._wait_for_oraksil_visitor_gate(page, timeout_seconds=90):
+                    return "오락실 방문자 확인 화면 자동 이동 대기 시간 초과(90초)"
             if self._login_controls(page).get("logout"):
                 return "자동 로그인 성공 확인"
 
@@ -719,7 +755,12 @@ class PromoAuto:
             # Verify the resulting session on the site's homepage, not just on
             # a stale login form or a transient post-login redirect.
             page.goto(home_url, wait_until="domcontentloaded", timeout=30000)
-            page.wait_for_timeout(900)
+            page.wait_for_timeout(500)
+            if name == "오락실" and self._is_oraksil_visitor_gate(page):
+                if not self._wait_for_oraksil_visitor_gate(page, timeout_seconds=90):
+                    return "로그인 제출 후 오락실 방문자 확인 화면이 90초 내 자동 종료되지 않음"
+            else:
+                page.wait_for_timeout(900)
             self.close_site_popups(page)
             controls = self._login_controls(page)
             try:
