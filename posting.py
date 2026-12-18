@@ -537,10 +537,22 @@ def _prepare_freeworld_image_insertion(page, log=None):
 
 
 def _captcha_visible(page):
+    # Freebene's human-check interstitial can expose its identifying text in
+    # the document title even when body.inner_text is empty or incomplete.
+    text_parts = []
     try:
-        text = (page.locator("body").inner_text(timeout=2000) or "").lower()
+        text_parts.append(page.title() or "")
     except Exception:
-        text = ""
+        pass
+    try:
+        text_parts.append(page.locator("body").inner_text(timeout=2000) or "")
+    except Exception:
+        pass
+    try:
+        text_parts.append(page.url or "")
+    except Exception:
+        pass
+    text = " ".join(text_parts).lower()
     if any(x in text for x in CAPTCHA_MARKERS):
         return True
     selectors = (
