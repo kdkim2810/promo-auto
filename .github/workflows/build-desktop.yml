@@ -6,6 +6,7 @@ on:
     paths:
       - "desktop_app.py"
       - "posting.py"
+      - "run_log.py"
       - "updater.py"
       - "tests/**"
       - "ci/**"
@@ -17,6 +18,7 @@ on:
     paths:
       - "desktop_app.py"
       - "posting.py"
+      - "run_log.py"
       - "updater.py"
       - "tests/**"
       - "ci/**"
@@ -61,7 +63,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-desktop.txt
       - name: Compile-check application modules
-        run: python -m py_compile desktop_app.py updater.py posting.py
+        run: python -m py_compile desktop_app.py updater.py posting.py run_log.py
       - name: Run updater regression tests
         run: python -m unittest discover -s tests -v
       - name: Locate Microsoft runtime dependencies
