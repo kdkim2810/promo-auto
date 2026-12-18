@@ -124,32 +124,35 @@ def _find_write_page(page, board_url, checkpoint=None, cancel_event=None, site=N
     except Exception:
         pass
 
-    # Freebene may place a human-verification interstitial directly on the
-    # write route before the editor exists. Hand it to the user in Edge, then
-    # wait for the interstitial and any follow-on challenge to clear.
-    if site == "프리베네" and _captcha_visible(page):
+    # The Freebene challenge appears AFTER the user clicks the board's write
+    # button (on /etc/write), not necessarily on the board landing page.
+    # Reuse this handler both here and immediately after every write navigation.
+    def handle_freebene_interstitial(target):
+        if site != "프리베네" or not _captcha_visible(target):
+            return False
         if checkpoint is None:
-            raise RuntimeError("프리베네: 접속 전 보안 확인이 감지됐지만 수동 확인 콜백이 없습니다.")
+            raise RuntimeError("프리베네: 글쓰기 화면의 보안 확인이 감지됐지만 수동 확인 콜백이 없습니다.")
         _human_checkpoint(
-            page, checkpoint, site, "접속 전 보안 검사", timeout_seconds=240,
+            target, checkpoint, site, "글쓰기 화면 보안 검사", timeout_seconds=240,
             force_manual=True, cancel_event=cancel_event, prompt_after_seconds=0
         )
         deadline = time.monotonic() + 240
         while time.monotonic() < deadline:
             if cancel_event is not None and cancel_event.is_set():
-                raise RuntimeError("프리베네: 접속 보안 확인 중 작업이 취소되었습니다.")
-            if page.is_closed():
-                raise RuntimeError("프리베네: 접속 보안 확인 중 브라우저가 종료되었습니다.")
-            if not _captcha_visible(page):
-                break
-            page.wait_for_timeout(500)
-        else:
-            raise TimeoutError("프리베네: 접속 전 보안 확인이 240초 안에 완료되지 않았습니다.")
-        try:
-            page.wait_for_load_state("domcontentloaded", timeout=5000)
-        except Exception:
-            pass
-        page.wait_for_timeout(500)
+                raise RuntimeError("프리베네: 글쓰기 화면 보안 확인 중 작업이 취소되었습니다.")
+            if target.is_closed():
+                raise RuntimeError("프리베네: 글쓰기 화면 보안 확인 중 브라우저가 종료되었습니다.")
+            if not _captcha_visible(target):
+                try:
+                    target.wait_for_load_state("domcontentloaded", timeout=5000)
+                except Exception:
+                    pass
+                target.wait_for_timeout(500)
+                return True
+            target.wait_for_timeout(500)
+        raise TimeoutError("프리베네: 글쓰기 화면 보안 확인이 240초 안에 완료되지 않았습니다.")
+
+    handle_freebene_interstitial(page)
 
     subject_selector = (
         'input[name="wr_subject"], input#wr_subject, '
@@ -187,6 +190,9 @@ def _find_write_page(page, board_url, checkpoint=None, cancel_event=None, site=N
             target.wait_for_load_state("domcontentloaded", timeout=8000)
         except Exception:
             pass
+        # Critical: Freebene's human-check interstitial is shown by the write
+        # button navigation. Detect and hand it off before searching for editor fields.
+        handle_freebene_interstitial(target)
         try:
             target.locator(subject_selector).first.wait_for(state="visible", timeout=6000)
         except Exception:
