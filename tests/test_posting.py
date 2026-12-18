@@ -153,13 +153,17 @@ class LinfreeAttendanceTests(unittest.TestCase):
         self.assertEqual(page.clicked_url, posting.LINFREE_ATTENDANCE_URL)
         self.assertIn("https://linfree.net/", page.visited[-1])
         self.assertGreaterEqual(sum(page.waits), 75_000)
-        self.assertTrue(any("메인 페이지 210P 확인" in item for item in logs))
+        self.assertTrue(any("기준 210P 이상 확인" in item for item in logs))
+        self.assertFalse(any("210P 확인(기준" in item for item in logs))
 
     def test_attendance_is_rejected_when_homepage_balance_is_not_200p(self):
         page = FakePage()
         page.point_text = "로그아웃 MP(Member Point) 100"
-        with self.assertRaisesRegex(RuntimeError, "100P.*210P"):
+        with self.assertRaises(posting.LinfreeInsufficientPoints) as ctx:
             posting._linfree_attendance(page, "testuser", lambda message: None)
+        # Exact balance must never appear in the error/log text.
+        self.assertNotIn("100P", str(ctx.exception))
+        self.assertIn("210P", str(ctx.exception))
         self.assertEqual(page.clicked, 1)
         self.assertIn("https://linfree.net/", page.visited[-1])
         self.assertEqual(sum(page.waits), 1200 + 700)
@@ -187,7 +191,8 @@ class LinfreeAttendanceTests(unittest.TestCase):
             result = posting._linfree_prepare_for_post(page, "testuser", logs.append)
         self.assertTrue(result)
         attendance.assert_called_once()
-        self.assertTrue(any("현재 포인트 200P" in item for item in logs))
+        self.assertTrue(any("기준 210P 미달" in item for item in logs))
+        self.assertFalse(any("200P" in item for item in logs))
 
     def test_existing_250p_skips_attendance(self):
         page = FakePage()
@@ -205,7 +210,8 @@ class LinfreeAttendanceTests(unittest.TestCase):
             result = posting._linfree_prepare_for_post(page, "testuser", logs.append)
         self.assertTrue(result)
         attendance.assert_called_once()
-        self.assertTrue(any("현재 포인트 100P" in item for item in logs))
+        self.assertTrue(any("기준 210P 미달" in item for item in logs))
+        self.assertFalse(any("100P" in item for item in logs))
 
     def test_missing_image_is_reported_without_blocking_post(self):
         logs = []

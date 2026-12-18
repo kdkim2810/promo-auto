@@ -7,17 +7,19 @@ class SuccessfulPostUrlCopyTests(unittest.TestCase):
         results = {
             "오락실": {"status": "게시 성공", "url": "https://oraksil.cc/post/5"},
             "프리월드": {"status": "게시 성공", "url": "https://free-world.xyz/post/3"},
-            "린프리": {"status": "실패: 출석 실패", "url": "https://linfree.net/"},
+            "린프리": {"status": "출석 완료 · 게시 불가 (포인트 기준 미달)", "url": ""},
+            "UAMI7": {"status": "게시 성공", "url": "https://uami7.net/post/2"},
             "프리베네": {"status": "게시 성공 (이미지 업로드 안함)", "url": "https://freebene.com/post/1"},
             "투데이존": {"status": "게시 성공", "url": "https://todayzo.net/post/4"},
         }
         self.assertEqual(
             collect_successful_post_urls(results),
             "\n".join([
-                "https://freebene.com/post/1",
-                "https://free-world.xyz/post/3",
-                "https://todayzo.net/post/4",
-                "https://oraksil.cc/post/5",
+                "1. https://freebene.com/post/1",
+                "2. https://free-world.xyz/post/3",
+                "3. https://uami7.net/post/2",
+                "4. https://todayzo.net/post/4",
+                "5. https://oraksil.cc/post/5",
             ])
         )
 

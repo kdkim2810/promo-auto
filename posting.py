@@ -10,6 +10,9 @@ BOARD_URLS = {
     "프리베네": "https://freebene.com/etc",
     "프리월드": "https://free-world.xyz/board5",
     "린프리": "https://linfree.net/etc_freeserver",
+    # Fallback only: used when Linfree posting is impossible (points below
+    # threshold after attendance). Exactly five posts per run.
+    "UAMI7": "https://uami7.net/bbs/board.php?bo_table=manu5_51&sca=%EA%B8%B0%ED%83%80",
     "투데이존": "https://todayzo.net/bbs/board.php?bo_table=etc",
     "오락실": "https://oraksil.cc/bbs/board.php?bo_table=etc",
 }
@@ -18,6 +21,41 @@ FREEWORLD_WRITE_URL = "https://free-world.xyz/index.php?mid=board5&act=dispBoard
 
 LINFREE_ATTENDANCE_URL = "https://linfree.net/bbs/board.php?bo_table=attendance"
 LINFREE_ATTENDANCE_SEARCH_URL = "https://linfree.net/attendance"
+
+# Single source of truth for the Linfree posting threshold. README/CI must
+# match this value (210P); do not reintroduce the old 200P figure.
+LINFREE_POST_THRESHOLD = 210
+
+# UAMI7 requires at least three chat lines per day before posting; without
+# them the submit silently returns to a blank form. Greetings are sent for
+# real even in dry-run mode (they are the posting precondition being tested).
+UAMI7_CHAT_MESSAGES = ("안녕하세요~", "반갑습니다!", "좋은 하루 보내세요")
+UAMI7_CATEGORY = "기타"
+
+
+class LinfreeInsufficientPoints(RuntimeError):
+    """Attendance was done but the balance is still below the threshold.
+
+    The caller should record attendance-only for Linfree and fall back to
+    UAMI7 so the run still produces five posts. The exact balance is never
+    included in the message/log.
+    """
+
+
+def linfree_can_post(points):
+    """True when the known balance meets the posting threshold."""
+    return points is not None and points >= LINFREE_POST_THRESHOLD
+
+
+def posting_site_plan(linfree_eligible):
+    """Return the five posting targets for a run.
+
+    Linfree occupies the third slot when eligible; otherwise UAMI7 replaces
+    it. ``None`` (not yet known) keeps Linfree in the plan and the caller
+    swaps in UAMI7 only after an insufficient-points outcome.
+    """
+    third = "UAMI7" if linfree_eligible is False else "린프리"
+    return ["프리베네", "프리월드", third, "투데이존", "오락실"]
 
 
 class PostSubmissionUncertain(RuntimeError):
@@ -107,11 +145,11 @@ def _find_write_page(page, board_url, checkpoint=None, cancel_event=None, site=N
             return
         point_match = re.search(r"포인트\s*\((\d+)\).*?글쓰기\s*\(-?(\d+)\)", message, re.S)
         if point_match:
-            raise RuntimeError(
-                f"린프리 포인트 부족: 현재 {point_match.group(1)}P, 글쓰기 필요 {point_match.group(2)}P. "
-                f"출석은 저장했으며 60초+안정화 대기 완료 기록이 있을 때만 재실행 대기를 생략합니다."
+            # Never log the exact balance from the server dialog.
+            raise LinfreeInsufficientPoints(
+                f"린프리 포인트 부족: 글쓰기 기준 {LINFREE_POST_THRESHOLD}P 미달입니다."
             )
-        raise RuntimeError(f"린프리 서버 응답: {message.strip()}")
+        raise RuntimeError("린프리 서버 응답: 포인트/작성 불가 안내가 표시됐습니다.")
 
     page.goto(board_url, wait_until="domcontentloaded", timeout=30000)
     page.wait_for_timeout(900)
@@ -353,7 +391,7 @@ def _find_write_page(page, board_url, checkpoint=None, cancel_event=None, site=N
                 except Exception as exc:
                     dialog_message = take_dialog_message()
                     if dialog_message and ("포인트" in dialog_message or "불가" in dialog_message):
-                        raise RuntimeError(f"린프리 서버 응답: {dialog_message.strip()}") from exc
+                        raise RuntimeError("린프리 서버 응답: 포인트/작성 불가 안내가 표시됐습니다.") from exc
                     if "린프리 서버 응답" in str(exc):
                         raise
                     continue
@@ -395,14 +433,14 @@ def _find_write_page(page, board_url, checkpoint=None, cancel_event=None, site=N
         except Exception as exc:
             dialog_message = take_dialog_message()
             if dialog_message and ("포인트" in dialog_message or "불가" in dialog_message):
-                raise RuntimeError(f"린프리 서버 응답: {dialog_message.strip()}") from exc
+                raise RuntimeError("린프리 서버 응답: 포인트/작성 불가 안내가 표시됐습니다.") from exc
             if "린프리 서버 응답" in str(exc):
                 raise
             continue
 
     dialog_message = take_dialog_message()
     if dialog_message and ("포인트" in dialog_message or "불가" in dialog_message):
-        raise RuntimeError(f"린프리 서버 응답: {dialog_message.strip()}")
+        raise RuntimeError("린프리 서버 응답: 포인트/작성 불가 안내가 표시됐습니다.")
     raise RuntimeError(
         f"게시판 글쓰기 버튼을 찾지 못했거나 작성 화면을 열지 못했습니다. "
         f"현재 URL: {page.url} | 페이지 제목: {page.title()}"
@@ -664,12 +702,77 @@ def _captcha_satisfied(page):
     return not _captcha_visible(page)
 
 
-def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240, force_manual=False, cancel_event=None, prompt_after_seconds=20):
+def try_auto_challenge_checkbox(page, log=None):
+    """Best-effort single click on a visible human-check checkbox.
+
+    This only performs the same checkbox click a user would make on
+    Turnstile/reCAPTCHA/hCaptcha widgets and then lets the caller poll for
+    the satisfied state. It is not a CAPTCHA solver: string/image entry
+    challenges are never attempted here and still go to the manual popup.
+    Returns True when a click was attempted.
+    """
+    frame_selectors = (
+        'iframe[src*="challenges.cloudflare.com"]',
+        'iframe[src*="turnstile"]',
+        'iframe[src*="recaptcha"]',
+        'iframe[src*="hcaptcha"]',
+        'iframe[title*="Cloudflare"]',
+        'iframe[title*="reCAPTCHA"]',
+        'iframe[title*="hCaptcha"]',
+    )
+    checkbox_selectors = (
+        'input[type="checkbox"]',
+        '[role="checkbox"]',
+        'label:has-text("사람인지 확인")',
+        'label:has-text("로봇이 아닙니다")',
+        'label:has-text("Verify you are human")',
+        'label:has-text("I am human")',
+    )
+    for frame_selector in frame_selectors:
+        try:
+            frames = page.frame_locator(frame_selector)
+            frame = frames.first
+            for selector in checkbox_selectors:
+                try:
+                    loc = frame.locator(selector)
+                    for index in range(min(loc.count(), 4)):
+                        item = loc.nth(index)
+                        if item.is_visible() and item.is_enabled():
+                            item.click(timeout=4000)
+                            if log:
+                                log("봇 확인 체크박스 자동 클릭 시도 · 통과 여부 대기")
+                            return True
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    # Same-document checkbox (no iframe), e.g. a plain Turnstile container.
+    for selector in (
+        '.cf-turnstile input[type="checkbox"]',
+        '.g-recaptcha input[type="checkbox"]',
+        '.h-captcha input[type="checkbox"]',
+    ):
+        try:
+            loc = page.locator(selector)
+            for index in range(min(loc.count(), 4)):
+                item = loc.nth(index)
+                if _visible(item) and item.is_enabled():
+                    item.click(timeout=4000)
+                    if log:
+                        log("봇 확인 체크박스 자동 클릭 시도 · 통과 여부 대기")
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240, force_manual=False, cancel_event=None, prompt_after_seconds=20, log=None):
     if not _captcha_visible(page):
         return
     deadline = time.monotonic() + timeout_seconds
     prompt_after = max(0, prompt_after_seconds)
     prompted = False
+    auto_attempted = False
     while time.monotonic() < deadline:
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("사용자 요청으로 인증 대기 및 게시 작업이 취소되었습니다.")
@@ -683,6 +786,12 @@ def _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=240, force_
                 raise RuntimeError("인증 대기 중 브라우저가 종료되었습니다.")
         if _captcha_satisfied(page):
             return
+        if not force_manual and not auto_attempted:
+            # Checkbox-style checks often pass with one click; try that
+            # before bothering the user with the manual popup.
+            auto_attempted = True
+            if try_auto_challenge_checkbox(page, log=log):
+                continue
         elapsed = timeout_seconds - max(0, deadline - time.monotonic())
         # Allow the site's automatic verification to finish first. Only ask the
         # user after 20 seconds if a visible challenge is still blocking progress.
@@ -1508,6 +1617,179 @@ def _attach_image(page, image_path, site, log=None):
         return True
     return report("사진/첨부 컨트롤을 찾지 못했거나 파일 첨부 확인 실패")
 
+
+def _uami7_chat_scope(page):
+    """Locate the UAMI7 chat iframe scope, or return None.
+
+    The whole chat lives in a left-sidebar iframe (accessible name
+    '우아미넷 채팅'). Candidates are tried in order and accepted only when
+    the chat input is actually present inside, so an unrelated iframe is
+    never used.
+    """
+    placeholder = "채팅 입력 (최대 100자)"
+
+    def has_input(scope):
+        try:
+            return scope.get_by_placeholder(placeholder).count() > 0
+        except Exception:
+            return False
+
+    frame_selectors = (
+        'iframe[title="우아미넷 채팅"]',
+        'iframe[title*="채팅"]',
+        'iframe[src*="chat"]',
+        'iframe[name*="chat"]',
+        'iframe[id*="chat"]',
+        'iframe[class*="chat"]',
+    )
+    for selector in frame_selectors:
+        try:
+            scope = page.frame_locator(selector).first
+            if has_input(scope):
+                return scope
+        except Exception:
+            continue
+    try:
+        iframe_count = page.locator("iframe").count()
+    except Exception:
+        iframe_count = 0
+    for index in range(min(iframe_count, 12)):
+        try:
+            scope = page.frame_locator("iframe").nth(index)
+            if has_input(scope):
+                return scope
+        except Exception:
+            continue
+    for frame in getattr(page, "frames", []) or []:
+        if has_input(frame):
+            return frame
+    if has_input(page):
+        return page
+    return None
+
+
+def _uami7_chat_controls(scope):
+    """Return (input, send_button) locators using resilient candidates."""
+    input_candidates = (
+        lambda: scope.get_by_placeholder("채팅 입력 (최대 100자)"),
+        lambda: scope.get_by_label("채팅 내용"),
+        lambda: scope.get_by_role("textbox", name="채팅 내용"),
+        lambda: scope.locator('input[placeholder="채팅 입력 (최대 100자)"]'),
+        lambda: scope.locator('textarea[placeholder="채팅 입력 (최대 100자)"]'),
+        lambda: scope.locator('input[placeholder*="채팅 입력"]'),
+    )
+    send_candidates = (
+        lambda: scope.get_by_role("button", name="전송", exact=True),
+        lambda: scope.locator('button:text-is("전송")'),
+        lambda: scope.locator('input[type="submit"][value="전송"]'),
+        lambda: scope.locator('input[type="button"][value="전송"]'),
+    )
+
+    def first_present(candidates):
+        for make in candidates:
+            try:
+                loc = make()
+                if loc.count() > 0:
+                    return loc.first
+            except Exception:
+                continue
+        return None
+
+    return first_present(input_candidates), first_present(send_candidates)
+
+
+def _uami7_send_chat_greetings(page, log, messages=UAMI7_CHAT_MESSAGES,
+                               cancel_event=None, timeout_seconds=45):
+    """Send the three daily greeting lines UAMI7 requires before posting.
+
+    Messages are really sent even in dry-run mode: the chat condition is
+    part of what a dry run is meant to verify, and greetings are harmless.
+    Each line is verified in the chat history before continuing.
+    """
+    scope = _uami7_chat_scope(page)
+    if scope is None:
+        raise RuntimeError("UAMI7: 채팅창(iframe)을 찾지 못했습니다. 페이지 구조 확인이 필요합니다.")
+    chat_input, send_button = _uami7_chat_controls(scope)
+    if chat_input is None or send_button is None:
+        raise RuntimeError("UAMI7: 채팅 입력란 또는 전송 버튼을 찾지 못했습니다.")
+
+    # Controls start disabled until the chat connection is ready.
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("UAMI7: 채팅 전송 전 사용자 요청으로 작업이 취소되었습니다.")
+        try:
+            if chat_input.is_enabled() and send_button.is_enabled():
+                break
+        except Exception:
+            pass
+        page.wait_for_timeout(500)
+    else:
+        raise TimeoutError("UAMI7: 채팅 입력란이 활성화되지 않았습니다.")
+
+    for message in messages:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("UAMI7: 채팅 전송 중 사용자 요청으로 작업이 취소되었습니다.")
+        chat_input.fill(message, timeout=6000)
+        send_button.click(timeout=6000)
+        # Verify the line landed in the chat history region.
+        verified = False
+        verify_deadline = time.monotonic() + 8
+        while time.monotonic() < verify_deadline:
+            try:
+                history = scope.locator("body").inner_text(timeout=1500) or ""
+            except Exception:
+                history = ""
+            if message in history:
+                verified = True
+                break
+            page.wait_for_timeout(400)
+        if not verified:
+            raise RuntimeError(f"UAMI7: 채팅 메시지 전송을 확인하지 못했습니다: {message}")
+        if log:
+            log(f"UAMI7: 채팅 인사 전송 확인 · {message}")
+        page.wait_for_timeout(600)
+    if log:
+        log(f"UAMI7: 채팅 {len(messages)}줄 완료 · 글쓰기 진행")
+    return True
+
+
+def _select_uami7_category(page, log=None):
+    """Select the '기타' category on the UAMI7 write form."""
+    candidates = (
+        lambda: page.get_by_label("분류"),
+        lambda: page.locator('select[name="ca_name"]'),
+        lambda: page.locator('select:has(option:text-is("선택하세요"))'),
+        lambda: page.get_by_role("combobox", name="분류"),
+        lambda: page.locator("select"),
+    )
+    for make in candidates:
+        try:
+            loc = make()
+            for index in range(min(loc.count(), 6)):
+                item = loc.nth(index)
+                if not _visible(item):
+                    continue
+                try:
+                    item.select_option(label=UAMI7_CATEGORY, timeout=5000)
+                except Exception:
+                    continue
+                try:
+                    selected = item.evaluate(
+                        "el => el.options && el.selectedIndex >= 0"
+                        " ? (el.options[el.selectedIndex].textContent || '').trim() : ''"
+                    )
+                except Exception:
+                    selected = ""
+                if selected == UAMI7_CATEGORY:
+                    if log:
+                        log(f"UAMI7: 분류 '{UAMI7_CATEGORY}' 선택 확인")
+                    return True
+        except Exception:
+            continue
+    raise RuntimeError("UAMI7: 분류 선택란에서 '기타'를 선택하지 못했습니다.")
+
+
 def _linfree_current_points(page):
     """Read the logged-in member's MP(Member Point) balance from the page."""
     try:
@@ -1588,8 +1870,16 @@ def _linfree_attendance_page_diagnostics(page):
     }
 
 
-def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None, settle_buffer_seconds=15, state_path=None):
-    """Click today's attendance button, then require at least 210P on the homepage."""
+def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None, settle_buffer_seconds=15, state_path=None,
+                        require_posting_threshold=True, wait_after_attendance=True):
+    """Click today's attendance button and re-read the homepage balance.
+
+    With ``require_posting_threshold`` the balance must reach the posting
+    threshold or LinfreeInsufficientPoints is raised (attendance itself has
+    still been performed). Without it this is the attendance-only routine
+    and the return value reports whether posting would be possible.
+    The exact balance is never logged.
+    """
     if not username or not username.strip():
         raise RuntimeError("린프리: 출석에 필요한 계정 아이디가 저장되어 있지 않습니다.")
     if cancel_event is not None and cancel_event.is_set():
@@ -1639,12 +1929,17 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
     page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
     page.wait_for_timeout(700)
     points = _linfree_current_points(page)
-    if points is None or points < 210:
-        raise RuntimeError(
-            f"린프리 출석 실패: 출석 버튼 클릭 후 메인 페이지 포인트가 {points if points is not None else '판독 불가'}P입니다. "
-            "변경된 글쓰기 기준 210P 이상이 확인되지 않아 게시글 작성을 중단합니다."
-        )
-    log(f"린프리: 메인 페이지 {points}P 확인(기준 210P 이상) · 출석 성공")
+    if not linfree_can_post(points):
+        if require_posting_threshold:
+            raise LinfreeInsufficientPoints(
+                f"린프리 출석 완료 · 포인트가 글쓰기 기준 {LINFREE_POST_THRESHOLD}P에 미달해 "
+                "게시글 작성을 중단합니다."
+            )
+        log(f"린프리: 출석 완료 · 포인트 기준 {LINFREE_POST_THRESHOLD}P 미달 · 출석만 하고 종료")
+        return False
+    log(f"린프리: 출석 성공 · 포인트 기준 {LINFREE_POST_THRESHOLD}P 이상 확인")
+    if not wait_after_attendance:
+        return True
 
     total_wait = max(60, min(90, int(wait_seconds) + int(settle_buffer_seconds)))
     deadline = time.monotonic() + total_wait
@@ -1655,21 +1950,21 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
             raise RuntimeError("린프리: 출석 후 대기 중 브라우저가 종료되었습니다.")
         remaining = deadline - time.monotonic()
         page.wait_for_timeout(max(100, min(5000, int(remaining * 1000))))
-    log(f"린프리: 210P 이상 확인 후 {total_wait}초 대기 완료 · 게시글 작성 진행")
+    log(f"린프리: 기준 충족 확인 후 {total_wait}초 대기 완료 · 게시글 작성 진행")
     return True
 
 def _linfree_prepare_for_post(page, username, log, cancel_event=None, state_path=None):
-    """Skip attendance and cooldown when the logged-in account already has 210P or more."""
+    """Skip attendance and cooldown when the balance already meets the threshold."""
     page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
     page.wait_for_timeout(800)
     points = _linfree_current_points(page)
-    if points is not None and points >= 210:
-        log(f"린프리: 로그인 상태에서 기존 {points}P 확인(기준 210P 이상) · 출석 및 대기 생략 · 바로 글작성 진행")
+    if linfree_can_post(points):
+        log(f"린프리: 기존 포인트 기준 {LINFREE_POST_THRESHOLD}P 이상 확인 · 출석 및 대기 생략 · 바로 글작성 진행")
         return False
     if points is None:
         log("린프리: 메인 페이지 보유 포인트 판독 불가 · 출석 절차로 확인")
     else:
-        log(f"린프리: 메인 페이지 현재 포인트 {points}P · 출석 절차 진행")
+        log(f"린프리: 포인트 기준 {LINFREE_POST_THRESHOLD}P 미달 · 출석 절차 진행")
     _linfree_attendance(
         page, username, log, wait_seconds=60, settle_buffer_seconds=15,
         cancel_event=cancel_event, state_path=state_path
@@ -1677,7 +1972,25 @@ def _linfree_prepare_for_post(page, username, log, cancel_event=None, state_path
     return True
 
 
-def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None, attendance_state_path=None, initial_linfree_points=None, linfree_points_allowed=None):
+def linfree_attendance_only(page, username, log, cancel_event=None, state_path=None):
+    """Attendance-only routine: claim attendance, never attempt posting.
+
+    Used when Linfree posting is impossible; the caller then falls back to
+    UAMI7. Returns True when the balance meets the posting threshold.
+    """
+    return _linfree_attendance(
+        page, username, log, cancel_event=cancel_event, state_path=state_path,
+        require_posting_threshold=False, wait_after_attendance=False
+    )
+
+
+def publish_one(page, site, board_url, title, body, image_path, checkpoint, log, account_username=None, cancel_event=None, attendance_state_path=None, initial_linfree_points=None, linfree_points_allowed=None, dry_run=False):
+    """Publish one post, or with dry_run fill the form without submitting.
+
+    Dry-run still performs the real preconditions that are safe to repeat:
+    Linfree attendance is actually claimed and UAMI7 greeting chat lines are
+    actually sent. Only the final submit click is skipped.
+    """
     body = _site_specific_body(site, body)
     original_page = page
     if site == "린프리":
@@ -1687,6 +2000,14 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
             page, account_username, log, cancel_event=cancel_event,
             state_path=attendance_state_path
         )
+    if site == "UAMI7":
+        # Chat precondition first, on the board page where the sidebar chat
+        # iframe lives. Sent for real even in dry-run mode.
+        page.goto(board_url, wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(900)
+        if dry_run:
+            log("UAMI7: 드라이런 · 채팅 인사 3줄은 실제로 전송합니다")
+        _uami7_send_chat_greetings(page, log, cancel_event=cancel_event)
     if site == "오락실":
         # Hide known ad overlays, but preserve same-origin popup windows because
         # the editor's photo/file button may open its uploader in a popup.
@@ -1739,6 +2060,8 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
     page = _find_write_page(
         page, board_url, checkpoint=checkpoint, cancel_event=cancel_event, site=site
     )
+    if site == "UAMI7":
+        _select_uami7_category(page, log=log)
     if not _fill_first(page, [
         'input[name="wr_subject"]', 'input#wr_subject',
         'input[name="subject"]', 'input[name="title"]',
@@ -1766,6 +2089,29 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
     else:
         log(f"{site}: 이미지 업로드 안함 - 이미지 없이 게시 진행")
 
+    if dry_run:
+        # Observe (and auto-click a checkbox if present) but never prompt
+        # for manual solving and never submit in dry-run mode.
+        if _captcha_visible(page):
+            if _captcha_satisfied(page):
+                log(f"{site}: 드라이런 · 봇 확인 통과 상태 확인")
+            else:
+                try_auto_challenge_checkbox(page, log=log)
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline and not _captcha_satisfied(page):
+                    page.wait_for_timeout(1000)
+                log(
+                    f"{site}: 드라이런 · 봇 확인 "
+                    + ("통과 확인" if _captcha_satisfied(page) else "미통과 상태(실게시 시 수동 팝업 대상)")
+                )
+        log(f"{site}: 드라이런 완료 · 폼 입력/이미지 확인까지 진행, 제출하지 않음")
+        if page is not original_page:
+            try:
+                page.close()
+            except Exception:
+                pass
+        return {"url": "", "image_attached": image_attached, "dry_run": True}
+
     # Freebene now presents a visible string-entry challenge on the write form.
     # Hand it to the operator immediately, just like Linfree's manual CAPTCHA flow.
     # The challenge is never solved or bypassed by the app; the user enters it in Edge.
@@ -1774,10 +2120,10 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
         _human_checkpoint(
             page, checkpoint, site, stage,
             timeout_seconds=240, force_manual=True, cancel_event=cancel_event,
-            prompt_after_seconds=0
+            prompt_after_seconds=0, log=log
         )
     else:
-        _human_checkpoint(page, checkpoint, site, "등록 전 봇 확인", timeout_seconds=180, cancel_event=cancel_event)
+        _human_checkpoint(page, checkpoint, site, "등록 전 봇 확인", timeout_seconds=180, cancel_event=cancel_event, log=log)
     submit = _submit_button(page)
     if submit is None:
         raise RuntimeError("게시글 등록 버튼을 찾지 못했습니다. 작성 화면에서 직접 확인이 필요합니다.")
@@ -1811,7 +2157,7 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
         ).count() > 0
         if not result_url and form_still_open and _captcha_visible(page):
             log(f"{site}: 등록 화면 유지 및 인증 표시 감지. 자동 검증 대기 후 1회 재시도")
-            _human_checkpoint(page, checkpoint, site, "등록 재시도 전 자동 인증", timeout_seconds=150, cancel_event=cancel_event)
+            _human_checkpoint(page, checkpoint, site, "등록 재시도 전 자동 인증", timeout_seconds=150, cancel_event=cancel_event, log=log)
             click_submit()
             result_url = _verify_post(page, title, board_url, timeout_seconds=30)
 

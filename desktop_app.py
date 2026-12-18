@@ -16,12 +16,18 @@ from datetime import datetime
 from playwright.sync_api import sync_playwright
 import keyring
 from updater import APP_VERSION, check_for_updates
-from posting import BOARD_URLS, PROMO_TITLE, PROMO_BODY, publish_one, PostSubmissionUncertain, _linfree_current_points
+from posting import (BOARD_URLS, PROMO_TITLE, PROMO_BODY, publish_one,
+                     PostSubmissionUncertain, LinfreeInsufficientPoints,
+                     LINFREE_POST_THRESHOLD, linfree_can_post,
+                     try_auto_challenge_checkbox, _linfree_current_points)
 
 SITES = [
     ("프리베네", "https://freebene.com/"),
     ("프리월드", "https://free-world.xyz/"),
     ("린프리", "https://linfree.net/"),
+    # Fallback row: only runs when Linfree posting is impossible, so a run
+    # still posts to exactly five sites.
+    ("UAMI7", "https://uami7.net/"),
     ("투데이존", "https://todayzo.net/"),
     ("오락실", "https://oraksil.cc/"),
 ]
@@ -29,6 +35,7 @@ LOGIN_URLS = {
     "프리베네": "https://freebene.com/bbs/login.php",
     "프리월드": "https://free-world.xyz/index.php?act=dispMemberLoginForm",
     "린프리": "https://linfree.net/bbs/login.php",
+    "UAMI7": "https://uami7.net/bbs/login.php",
     "투데이존": "https://todayzo.net/bbs/login.php",
     "오락실": "https://oraksil.cc/bbs/login.php",
 }
@@ -61,7 +68,11 @@ def save_image_setting(settings_path, image_path):
 
 
 def collect_successful_post_urls(post_results):
-    """Return successful post URLs in the same fixed order as the site list."""
+    """Return numbered successful post URLs, one per line, links only.
+
+    Site names are omitted and sites without a published post (including
+    Linfree attendance-only) are excluded, per the user's reporting format.
+    """
     urls = []
     for name, _ in SITES:
         result = post_results.get(name, {})
@@ -69,7 +80,7 @@ def collect_successful_post_urls(post_results):
         url = str(result.get("url", "")).strip()
         if status.startswith("게시 성공") and url.startswith(("https://", "http://")):
             urls.append(url)
-    return "\n".join(urls)
+    return "\n".join(f"{index}. {url}" for index, url in enumerate(urls, 1))
 
 
 class PromoAuto:
@@ -107,8 +118,9 @@ class PromoAuto:
 
         self.row_details = {}
         for name, _ in SITES:
-            self.row_details[name] = "미등록"
-            self.tree.insert("", "end", iid=name, values=(name, "미등록"))
+            detail = "미등록 (린프리 게시 불가 시 대체)" if name == "UAMI7" else "미등록"
+            self.row_details[name] = detail
+            self.tree.insert("", "end", iid=name, values=(name, detail))
 
         buttons = ttk.Frame(root)
         buttons.pack(pady=8)
@@ -120,6 +132,11 @@ class PromoAuto:
         self.retry_failed_btn.pack(side="left", padx=4)
         self.selected_post_btn = ttk.Button(buttons, text="선택 사이트 게시/재등록", command=self.post_selected, state="disabled")
         self.selected_post_btn.pack(side="left", padx=4)
+        self.dry_run_var = tk.BooleanVar(value=False)
+        self.dry_run_check = ttk.Checkbutton(
+            buttons, text="드라이런(제출 안 함)", variable=self.dry_run_var
+        )
+        self.dry_run_check.pack(side="left", padx=4)
         self.reset_state_btn = ttk.Button(buttons, text="현재 상태값 초기화", command=self.reset_post_states)
         self.reset_state_btn.pack(side="left", padx=5)
         self.credentials_btn = ttk.Button(buttons, text="계정 설정", command=self.configure_credentials)
@@ -231,7 +248,7 @@ class PromoAuto:
             self.root.clipboard_clear()
             self.root.clipboard_append(payload)
             self.root.update_idletasks()
-            self.set_status(f"게시 성공 URL {len(payload.splitlines())}개를 사이트별 줄바꿈으로 복사했습니다.")
+            self.set_status(f"게시 성공 URL {len(payload.splitlines())}개를 번호 목록으로 복사했습니다.")
         except tk.TclError as exc:
             self.set_status(f"클립보드 복사 실패: {str(exc)[:100]}")
 
@@ -256,7 +273,7 @@ class PromoAuto:
         if not self.browser_ready:
             messagebox.showinfo("브라우저 필요", "먼저 Edge 브라우저를 여세요. 저장된 계정은 게시 시작 시 자동 로그인됩니다.")
             return
-        self.commands.put("post_all")
+        self.commands.put(("post_all", bool(self.dry_run_var.get())))
         if not self.image_path or not Path(self.image_path).is_file():
             self.set_status("홍보 이미지 없음: 이미지 업로드 없이 게시를 진행하고 결과에 표시합니다.")
         else:
@@ -264,7 +281,7 @@ class PromoAuto:
 
     def retry_failed(self):
         if self.browser_ready:
-            self.commands.put("retry_failed")
+            self.commands.put(("retry_failed", bool(self.dry_run_var.get())))
             self.set_status("실패 사이트만 재등록 준비 중...")
 
     def post_selected(self):
@@ -286,7 +303,7 @@ class PromoAuto:
             "중복 게시 위험을 감수하고 선택 사이트에 다시 등록할까요?\n\n" + ", ".join(existing)
         ):
             return
-        self.commands.put(("post_selected", names))
+        self.commands.put(("post_selected", names, bool(self.dry_run_var.get())))
         self.set_status("선택한 사이트 게시 준비 중...")
 
     def captcha_checkpoint(self, site, stage, url):
@@ -369,11 +386,19 @@ class PromoAuto:
                 return False
         deadline = time.monotonic() + timeout_seconds
         prompted = False
+        auto_attempted = False
         while time.monotonic() < deadline:
             if self.stop_event.is_set() or page.is_closed():
                 return False
             if not self._is_access_challenge(page):
                 return True
+            if not auto_attempted and deadline - time.monotonic() <= timeout_seconds - 5:
+                # Give automatic verification a few seconds, then try the
+                # checkbox click ourselves before asking the user.
+                auto_attempted = True
+                if try_auto_challenge_checkbox(page, log=lambda m: self.write_log(f"{name} | {m}")):
+                    page.wait_for_timeout(3000)
+                    continue
             if not prompted and deadline - time.monotonic() <= timeout_seconds - 25:
                 prompted = True
                 if not self.captcha_checkpoint(name, "사이트 접속 보안 확인", page.url):
@@ -893,7 +918,9 @@ class PromoAuto:
 
     def handle_dialog(self, dialog):
         try:
-            self.write_log(f"JAVASCRIPT_DIALOG | {dialog.type} | {str(dialog.message)[:180]}")
+            # Never log an exact Linfree point balance from a dialog.
+            safe_message = re.sub(r"(포인트\s*\()?\d[\d,]*(\s*P|\))", r"\g<1>***\g<2>", str(dialog.message))
+            self.write_log(f"JAVASCRIPT_DIALOG | {dialog.type} | {safe_message[:180]}")
             if dialog.type == "prompt":
                 dialog.dismiss()
             else:
@@ -1004,14 +1031,30 @@ class PromoAuto:
                         continue
                     if browser_closed.is_set() or page.is_closed():
                         break
-                    if command in ("post_all", "retry_failed") or (isinstance(command, tuple) and command[0] == "post_selected"):
-                        if command == "post_all":
-                            targets = [n for n, _ in SITES if self.post_results[n].get("status") == "미등록" or str(self.post_results[n].get("status", "")).startswith("실패")]
-                        elif command == "retry_failed":
+                    command_name = command[0] if isinstance(command, tuple) else command
+                    if command_name in ("post_all", "retry_failed", "post_selected"):
+                        dry_run = bool(command[-1]) if isinstance(command, tuple) and isinstance(command[-1], bool) else False
+                        if command_name == "post_all":
+                            # UAMI7 is fallback-only: it enters the queue only
+                            # if Linfree turns out to be unpostable.
+                            targets = [n for n, _ in SITES if n != "UAMI7" and (self.post_results[n].get("status") == "미등록" or str(self.post_results[n].get("status", "")).startswith("실패"))]
+                            # Previous run already proved Linfree unpostable:
+                            # queue the fallback directly.
+                            if (str(self.post_results["린프리"].get("status", "")).startswith("출석 완료")
+                                    and (self.post_results["UAMI7"].get("status") == "미등록"
+                                         or str(self.post_results["UAMI7"].get("status", "")).startswith("실패"))):
+                                targets.insert(2, "UAMI7")
+                        elif command_name == "retry_failed":
                             targets = [n for n, _ in SITES if str(self.post_results[n].get("status", "")).startswith("실패")]
                         else:
                             targets = [n for n in command[1] if n in BOARD_URLS]
-                        for name in targets:
+                        if dry_run:
+                            self.write_log("드라이런 모드 · 폼 입력까지만 진행하고 제출하지 않음 "
+                                           "(린프리 출석/UAMI7 채팅은 실제로 수행)")
+                        target_index = 0
+                        while target_index < len(targets):
+                            name = targets[target_index]
+                            target_index += 1
                             if self.stop_event.is_set() or browser_closed.is_set() or page.is_closed():
                                 break
                             self.post_results[name] = {"status": "접속 중", "url": BOARD_URLS[name]}
@@ -1046,8 +1089,12 @@ class PromoAuto:
                                     initial_linfree_points = _linfree_current_points(page)
                                     if initial_linfree_points is None:
                                         raise RuntimeError("린프리 로그인은 확인했지만 실제 포인트 잔액을 읽지 못했습니다. 안전을 위해 게시를 중단합니다.")
-                                    self.linfree_points_flag = initial_linfree_points >= 210
-                                    point_message = f"린프리 로그인 및 포인트 자동 확인: {initial_linfree_points:,}P | 게시 가능 플래그={self.linfree_points_flag}"
+                                    self.linfree_points_flag = linfree_can_post(initial_linfree_points)
+                                    # Exact balance is never logged or shown.
+                                    point_message = (
+                                        f"린프리 포인트 기준 {LINFREE_POST_THRESHOLD}P "
+                                        f"{'이상 · 게시 가능' if self.linfree_points_flag else '미달 · 출석 후 재확인'}"
+                                    )
                                     self.write_log(point_message)
                                     self.set_status(point_message)
                                 self.post_results[name] = {"status": "등록 진행 중", "url": ""}
@@ -1062,12 +1109,33 @@ class PromoAuto:
                                     cancel_event=self.stop_event,
                                     attendance_state_path=self.linfree_attendance_state_path,
                                     initial_linfree_points=initial_linfree_points,
-                                    linfree_points_allowed=self.linfree_points_flag if name == "린프리" else None
+                                    linfree_points_allowed=self.linfree_points_flag if name == "린프리" else None,
+                                    dry_run=dry_run
                                 )
                                 result_url = publish_result["url"]
                                 image_attached = bool(publish_result.get("image_attached"))
-                                result_status = "게시 성공" if image_attached else "게시 성공 (이미지 업로드 안함)"
+                                if publish_result.get("dry_run"):
+                                    result_status = "드라이런 완료 (제출 안 함)"
+                                    result_url = ""
+                                else:
+                                    result_status = "게시 성공" if image_attached else "게시 성공 (이미지 업로드 안함)"
                                 self.post_results[name] = {"status": result_status, "url": result_url}
+                                if name == "린프리" and "UAMI7" in targets[target_index:]:
+                                    # Linfree posted (or dry-ran) fine: the
+                                    # fallback must not run, five posts total.
+                                    targets = [n for n in targets if n != "UAMI7"]
+                                    self.post_results["UAMI7"] = {
+                                        "status": "건너뜀 (린프리 게시 가능)", "url": ""
+                                    }
+                                    self.write_log("UAMI7 | 린프리 게시 가능으로 대체 사이트 생략")
+                            except LinfreeInsufficientPoints as exc:
+                                # Attendance already done inside publish_one.
+                                self.post_results[name] = {
+                                    "status": "출석 완료 · 게시 불가 (포인트 기준 미달)", "url": ""
+                                }
+                                self.write_log(f"{name} | {exc} · UAMI7 대체 게시로 전환")
+                                if command_name in ("post_all", "retry_failed") and "UAMI7" not in targets:
+                                    targets.insert(target_index, "UAMI7")
                             except Exception as exc:
                                 diagnostic = self.capture_page_diagnostic(page, name, exc)
                                 if isinstance(exc, PostSubmissionUncertain) or "등록 여부를 확인하지 못했습니다" in str(exc):
@@ -1081,11 +1149,12 @@ class PromoAuto:
                         if self.stop_event.is_set() or self.closing:
                             break
                         self.set_status("게시 작업 종료 | 사이트별 URL/실패 상태를 확인하세요.")
-                        summary = []
-                        for idx, (site_name, _) in enumerate(SITES, 1):
-                            result = self.post_results[site_name]
-                            summary.append(f"{idx}. {site_name}: {result.get('status', '미등록')} | {result.get('url') or BOARD_URLS[site_name]}")
-                        self.root.after(0, lambda msg="\n".join(summary): messagebox.showinfo("5개 사이트 게시 결과", msg))
+                        # Report format: numbered links only, no site names,
+                        # sites without a post excluded.
+                        link_list = collect_successful_post_urls(self.post_results)
+                        summary = link_list or "게시 성공한 링크가 없습니다. 사이트별 상태를 확인하세요."
+                        self.write_log("게시 결과 링크:\n" + summary)
+                        self.root.after(0, lambda msg=summary: messagebox.showinfo("게시 결과", msg))
                     elif command == "close":
                         break
 

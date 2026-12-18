@@ -87,7 +87,7 @@ def main():
             # Never write the exact account balance to public Actions logs or artifacts.
             result["points_available"] = True
             result["point_source"] = "authenticated_member_header"
-            result["posting_allowed"] = points >= 200
+            result["posting_allowed"] = points >= 210
             result["status"] = "PASS"
             print(json.dumps(result, ensure_ascii=False, indent=2))
         finally:

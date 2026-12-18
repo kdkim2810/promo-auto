@@ -25,7 +25,7 @@ def main():
     result = {
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "login": False,
-        "points": None,
+        "points_available": False,
         "point_source": None,
         "posting_allowed": False,
         "side_effects": [],
@@ -86,6 +86,7 @@ def main():
             result["login"] = True
             # The signed-in header/card is the source of truth. Require an
             # explicit label/value pair; never infer a balance from attendance.
+            points = None
             patterns = (
                 r"포인트\s*[:：]?\s*([0-9][0-9,]*)",
                 r"MP\s*\(\s*Member\s*Point\s*\)\s*[:：]?\s*([0-9][0-9,]*)",
@@ -94,13 +95,15 @@ def main():
             for pattern in patterns:
                 match = re.search(pattern, body, re.I)
                 if match:
-                    result["points"] = int(match.group(1).replace(",", ""))
+                    points = int(match.group(1).replace(",", ""))
                     result["point_source"] = "authenticated_homepage_login_card"
                     break
-            if result["points"] is None:
+            if points is None:
                 raise RuntimeError("Login succeeded, but the visible account point balance could not be read")
 
-            result["posting_allowed"] = result["points"] >= 200
+            # Never write the exact balance to logs/artifacts.
+            result["points_available"] = True
+            result["posting_allowed"] = points >= 210
             result["status"] = "PASS"
             print(json.dumps(result, ensure_ascii=False, indent=2))
         finally:

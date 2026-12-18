@@ -1,22 +1,33 @@
 [
   {
     "name": "프리베네",
-    "url": "https://freebene.com/"
+    "url": "https://freebene.com/etc",
+    "role": "primary"
   },
   {
-    "name": "UAMI7",
-    "url": "https://uami7.net/"
+    "name": "프리월드",
+    "url": "https://free-world.xyz/board5",
+    "role": "primary"
   },
   {
     "name": "린프리",
-    "url": "https://linfree.net/"
+    "url": "https://linfree.net/etc_freeserver",
+    "role": "primary"
+  },
+  {
+    "name": "UAMI7",
+    "url": "https://uami7.net/bbs/board.php?bo_table=manu5_51&sca=%EA%B8%B0%ED%83%80",
+    "role": "fallback",
+    "fallback_for": "린프리"
   },
   {
     "name": "투데이존",
-    "url": "https://todayzo.net/"
+    "url": "https://todayzo.net/bbs/board.php?bo_table=etc",
+    "role": "primary"
   },
   {
     "name": "오락실",
-    "url": "https://oraksil.cc/"
+    "url": "https://oraksil.cc/bbs/board.php?bo_table=etc",
+    "role": "primary"
   }
 ]
