@@ -1046,7 +1046,7 @@ class PromoAuto:
                                     initial_linfree_points = _linfree_current_points(page)
                                     if initial_linfree_points is None:
                                         raise RuntimeError("린프리 로그인은 확인했지만 실제 포인트 잔액을 읽지 못했습니다. 안전을 위해 게시를 중단합니다.")
-                                    self.linfree_points_flag = initial_linfree_points >= 200
+                                    self.linfree_points_flag = initial_linfree_points >= 210
                                     point_message = f"린프리 로그인 및 포인트 자동 확인: {initial_linfree_points:,}P | 게시 가능 플래그={self.linfree_points_flag}"
                                     self.write_log(point_message)
                                     self.set_status(point_message)
