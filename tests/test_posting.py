@@ -185,9 +185,14 @@ class FakeBody:
 
 
 class FakeCaptchaPage:
-    def __init__(self, text=""):
+    def __init__(self, text="", title="", url=""):
         self.body = FakeBody(text)
         self.frames = []
+        self._title = title
+        self.url = url
+
+    def title(self):
+        return self._title
 
     def locator(self, selector):
         if selector == "body":
@@ -348,8 +353,18 @@ class CaptchaStateTests(unittest.TestCase):
 
     def test_freebene_human_verification_interstitial_is_detected(self):
         page = FakeCaptchaPage(
-            "사용자가 인간인지 확인 계속하기 전에 보안 검사를 완료하세요 "
-            "이 단계는 사용자가 봇이 아님을 확인하여 계정을 보호합니다 시작"
+            "계속하기 전에 보안 검사를 완료하세요 "
+            "이 단계는 사용자가 봇이 아님을 확인하여 계정을 보호합니다 시작",
+            title="사용자가 인간인지 확인",
+            url="https://freebene.com/etc/write",
+        )
+        self.assertTrue(posting._captcha_visible(page))
+        self.assertFalse(posting._captcha_satisfied(page))
+
+    def test_freebene_human_check_is_detected_from_title_when_body_text_is_missing(self):
+        page = FakeCaptchaPage(
+            "", title="사용자가 인간인지 확인",
+            url="https://freebene.com/etc/write",
         )
         self.assertTrue(posting._captcha_visible(page))
         self.assertFalse(posting._captcha_satisfied(page))
