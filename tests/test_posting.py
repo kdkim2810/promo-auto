@@ -170,6 +170,25 @@ class LinfreeAttendanceTests(unittest.TestCase):
             posting._linfree_attendance(page, "", lambda message: None)
         self.assertEqual(page.visited, [])
 
+    def test_existing_200p_skips_attendance_and_cooldown(self):
+        page = FakePage()
+        logs = []
+        result = posting._linfree_prepare_for_post(page, "", logs.append)
+        self.assertFalse(result)
+        self.assertEqual(page.visited, ["https://linfree.net/"])
+        self.assertEqual(sum(page.waits), 800)
+        self.assertTrue(any("출석 및 대기 생략" in item for item in logs))
+
+    def test_balance_below_200p_runs_attendance(self):
+        page = FakePage()
+        page.point_text = "로그아웃 MP(Member Point) 100"
+        logs = []
+        with patch("posting._linfree_attendance", return_value=True) as attendance:
+            result = posting._linfree_prepare_for_post(page, "testuser", logs.append)
+        self.assertTrue(result)
+        attendance.assert_called_once()
+        self.assertTrue(any("현재 포인트 100P" in item for item in logs))
+
     def test_missing_image_is_reported_without_blocking_post(self):
         logs = []
         self.assertFalse(posting._attach_image(None, "", "테스트 사이트", log=logs.append))
