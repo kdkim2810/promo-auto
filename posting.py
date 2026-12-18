@@ -175,7 +175,25 @@ def _find_write_page(page, board_url, checkpoint=None, cancel_event=None, site=N
                 target.wait_for_timeout(250)
         _handle_freebene_interstitial(target, checkpoint, cancel_event)
         try:
-            target.locator(subject_selector).first.wait_for(state="visible", timeout=6000)
+            if urlparse(board_url).hostname in ("freebene.com", "www.freebene.com"):
+                # The manual Cloudflare check can clear before the write form is
+                # redirected/hydrated. Keep waiting on this destination; never
+                # fall back to searching/clicking the board's write button again.
+                editor_deadline = time.monotonic() + 45
+                while time.monotonic() < editor_deadline:
+                    if target.is_closed():
+                        break
+                    if _captcha_visible(target):
+                        _handle_freebene_interstitial(target, checkpoint, cancel_event)
+                    try:
+                        editor = target.locator(subject_selector).first
+                        if editor.count() and editor.is_visible():
+                            break
+                    except Exception:
+                        pass
+                    target.wait_for_timeout(500)
+            else:
+                target.locator(subject_selector).first.wait_for(state="visible", timeout=6000)
         except Exception:
             target.wait_for_timeout(1000)
         if not has_editor(target):
@@ -1571,7 +1589,7 @@ def _linfree_attendance_page_diagnostics(page):
 
 
 def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None, settle_buffer_seconds=15, state_path=None):
-    """Click today's attendance button, then require exactly 200P on the homepage."""
+    """Click today's attendance button, then require at least 210P on the homepage."""
     if not username or not username.strip():
         raise RuntimeError("린프리: 출석에 필요한 계정 아이디가 저장되어 있지 않습니다.")
     if cancel_event is not None and cancel_event.is_set():
@@ -1621,12 +1639,12 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
     page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
     page.wait_for_timeout(700)
     points = _linfree_current_points(page)
-    if points != 200:
+    if points is None or points < 210:
         raise RuntimeError(
             f"린프리 출석 실패: 출석 버튼 클릭 후 메인 페이지 포인트가 {points if points is not None else '판독 불가'}P입니다. "
-            "200P가 확인되지 않아 게시글 작성을 중단합니다."
+            "변경된 글쓰기 기준 210P 이상이 확인되지 않아 게시글 작성을 중단합니다."
         )
-    log("린프리: 메인 페이지 200P 확인 · 출석 성공")
+    log(f"린프리: 메인 페이지 {points}P 확인(기준 210P 이상) · 출석 성공")
 
     total_wait = max(60, min(90, int(wait_seconds) + int(settle_buffer_seconds)))
     deadline = time.monotonic() + total_wait
@@ -1637,16 +1655,16 @@ def _linfree_attendance(page, username, log, wait_seconds=60, cancel_event=None,
             raise RuntimeError("린프리: 출석 후 대기 중 브라우저가 종료되었습니다.")
         remaining = deadline - time.monotonic()
         page.wait_for_timeout(max(100, min(5000, int(remaining * 1000))))
-    log(f"린프리: 200P 확인 후 {total_wait}초 대기 완료 · 게시글 작성 진행")
+    log(f"린프리: 210P 이상 확인 후 {total_wait}초 대기 완료 · 게시글 작성 진행")
     return True
 
 def _linfree_prepare_for_post(page, username, log, cancel_event=None, state_path=None):
-    """Skip attendance and cooldown when the logged-in account already has 200P."""
+    """Skip attendance and cooldown when the logged-in account already has 210P or more."""
     page.goto("https://linfree.net/", wait_until="domcontentloaded", timeout=30000)
     page.wait_for_timeout(800)
     points = _linfree_current_points(page)
-    if points == 200:
-        log("린프리: 로그인 상태에서 기존 200P 확인 · 출석 및 대기 생략 · 바로 글작성 진행")
+    if points is not None and points >= 210:
+        log(f"린프리: 로그인 상태에서 기존 {points}P 확인(기준 210P 이상) · 출석 및 대기 생략 · 바로 글작성 진행")
         return False
     if points is None:
         log("린프리: 메인 페이지 보유 포인트 판독 불가 · 출석 절차로 확인")
