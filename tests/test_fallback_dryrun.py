@@ -13,12 +13,12 @@ class LinfreePlanTests(unittest.TestCase):
         self.assertFalse(posting.linfree_can_post(None))
 
     def test_plan_has_five_sites_with_linfree_when_eligible(self):
-        plan = posting.posting_site_plan(True)
+        plan = posting.posting_site_plan(True, linfree_enabled=True)
         self.assertEqual(plan, ["프리베네", "프리월드", "린프리", "투데이존", "오락실"])
         self.assertNotIn("UAMI7", plan)
 
     def test_plan_swaps_in_uami7_when_ineligible(self):
-        plan = posting.posting_site_plan(False)
+        plan = posting.posting_site_plan(False, linfree_enabled=True)
         self.assertEqual(plan, ["프리베네", "프리월드", "UAMI7", "투데이존", "오락실"])
         self.assertEqual(len(plan), 5)
 

@@ -167,6 +167,14 @@ def main():
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         for site in SITES:
+            if site.get("enabled") is False:
+                # Disabled sites (currently Linfree) are not visited at all.
+                RESULTS.append({
+                    "name": site["name"], "url": site["url"],
+                    "result": "DISABLED",
+                    "access_status": "비활성화 (점검 생략)",
+                })
+                continue
             RESULTS.append(check_site(browser, site))
         browser.close()
 

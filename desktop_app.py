@@ -18,15 +18,17 @@ import keyring
 from updater import APP_VERSION, check_for_updates
 from posting import (BOARD_URLS, PROMO_TITLE, PROMO_BODY, publish_one,
                      PostSubmissionUncertain, LinfreeInsufficientPoints,
-                     LINFREE_POST_THRESHOLD, linfree_can_post,
-                     try_auto_challenge_checkbox, _linfree_current_points)
+                     LINFREE_ENABLED, LINFREE_POST_THRESHOLD, linfree_can_post,
+                     posting_site_plan, try_auto_challenge_checkbox,
+                     _linfree_current_points)
+from run_log import RunLogger, latest_run_dir, sanitize, sanitize_html, sanitize_text
 
 SITES = [
     ("프리베네", "https://freebene.com/"),
     ("프리월드", "https://free-world.xyz/"),
+    # Disabled for now (posting.LINFREE_ENABLED=False): never visited, and
+    # UAMI7 takes its slot so a run still posts to exactly five sites.
     ("린프리", "https://linfree.net/"),
-    # Fallback row: only runs when Linfree posting is impossible, so a run
-    # still posts to exactly five sites.
     ("UAMI7", "https://uami7.net/"),
     ("투데이존", "https://todayzo.net/"),
     ("오락실", "https://oraksil.cc/"),
@@ -43,6 +45,7 @@ APP_DIR = Path(os.environ.get("PROMO_AUTO_DATA_DIR") or (Path(os.environ.get("LO
 PROFILE = APP_DIR / "browser-profile"
 EDGE_PROFILE = APP_DIR / "edge-session"
 LOG = APP_DIR / "promo-auto.log"
+LOGS_DIR = APP_DIR / "logs"
 DEFAULT_IMAGE_PATH = Path.home() / "Desktop" / "game" / "gs.jpg"
 
 
@@ -83,6 +86,48 @@ def collect_successful_post_urls(post_results):
     return "\n".join(f"{index}. {url}" for index, url in enumerate(urls, 1))
 
 
+def _needs_posting(post_results, name):
+    status = str(post_results.get(name, {}).get("status", ""))
+    return status == "미등록" or status.startswith("실패")
+
+
+def default_posting_targets(post_results, linfree_enabled=None):
+    """Queue for a full run.
+
+    Linfree disabled (current default): 프리베네/프리월드/UAMI7/투데이존/
+    오락실, Linfree never queued. Linfree enabled: the conditional plan —
+    UAMI7 enters only if a previous run proved Linfree unpostable, or is
+    inserted mid-run after an insufficient-points outcome.
+    """
+    if linfree_enabled is None:
+        linfree_enabled = LINFREE_ENABLED
+    if not linfree_enabled:
+        return [n for n in posting_site_plan(linfree_enabled=False)
+                if _needs_posting(post_results, n)]
+    targets = [n for n, _ in SITES if n != "UAMI7"
+               and _needs_posting(post_results, n)]
+    if (str(post_results.get("린프리", {}).get("status", "")).startswith("출석 완료")
+            and _needs_posting(post_results, "UAMI7")):
+        targets.insert(2, "UAMI7")
+    return targets
+
+
+def retry_posting_targets(post_results, linfree_enabled=None):
+    if linfree_enabled is None:
+        linfree_enabled = LINFREE_ENABLED
+    return [n for n, _ in SITES
+            if str(post_results.get(n, {}).get("status", "")).startswith("실패")
+            and (linfree_enabled or n != "린프리")]
+
+
+def selected_posting_targets(names, linfree_enabled=None):
+    """Filter a manual selection; disabled Linfree can never be queued."""
+    if linfree_enabled is None:
+        linfree_enabled = LINFREE_ENABLED
+    return [n for n in names if n in BOARD_URLS
+            and (linfree_enabled or n != "린프리")]
+
+
 class PromoAuto:
     def __init__(self, root):
         self.root = root
@@ -95,6 +140,9 @@ class PromoAuto:
         self.linfree_attendance_state_path = APP_DIR / "linfree-attendance-state.json"
         self.image_path = load_image_setting(self.settings_path, str(DEFAULT_IMAGE_PATH))
         self.linfree_points_flag = None
+        self.run_logger = None
+        self.current_site = None
+        self.current_step = None
 
         ttk.Label(root, text="Promo Auto", font=("맑은 고딕", 18, "bold")).pack(pady=(10, 1))
         ttk.Label(root, text=f"버전 {APP_VERSION}").pack(pady=(0, 2))
@@ -118,7 +166,12 @@ class PromoAuto:
 
         self.row_details = {}
         for name, _ in SITES:
-            detail = "미등록 (린프리 게시 불가 시 대체)" if name == "UAMI7" else "미등록"
+            if name == "린프리" and not LINFREE_ENABLED:
+                detail = "비활성화 (UAMI7이 대체)"
+            elif name == "UAMI7" and LINFREE_ENABLED:
+                detail = "미등록 (린프리 게시 불가 시 대체)"
+            else:
+                detail = "미등록"
             self.row_details[name] = detail
             self.tree.insert("", "end", iid=name, values=(name, detail))
 
@@ -143,10 +196,12 @@ class PromoAuto:
         self.credentials_btn.pack(side="left", padx=5)
         self.close_browser_btn = ttk.Button(buttons, text="브라우저 종료", command=self.stop_browser, state="disabled")
         self.close_browser_btn.pack(side="left", padx=5)
-        ttk.Button(buttons, text="로그 폴더 열기", command=self.open_log_folder).pack(side="left", padx=5)
+        ttk.Button(buttons, text="최신 로그 폴더 열기", command=self.open_log_folder).pack(side="left", padx=5)
 
         copy_urls_row = ttk.Frame(root)
         copy_urls_row.pack(pady=(0, 4))
+        self.latest_log_var = tk.StringVar(value=self._latest_log_label())
+        ttk.Label(root, textvariable=self.latest_log_var, foreground="#555").pack(pady=(0, 2))
         self.copy_urls_btn = ttk.Button(
             copy_urls_row, text="완료된 사이트 URL 복사", command=self.copy_all_successful_urls
         )
@@ -155,7 +210,8 @@ class PromoAuto:
         ttk.Label(
             root,
             text="계정 정보는 Windows 자격 증명 관리자에 저장됩니다. 저장된 계정은 게시 시작 시 자동 로그인하고, 미등록 계정은 브라우저에서 직접 로그인할 수 있습니다.\n"
-                 "홍보 이미지 선택은 자동 저장됩니다. 린프리 포인트는 로그인 직후 자동 판독해 게시 가능 여부를 내부 플래그로 결정합니다. 상태 초기화는 프로그램 내부 게시 기록만 지웁니다.",
+                 "홍보 이미지 선택은 자동 저장됩니다. 린프리는 현재 비활성화되어 방문하지 않으며 UAMI7이 그 자리를 채웁니다. 상태 초기화는 프로그램 내부 게시 기록만 지웁니다.\n"
+                 "실행마다 logs 폴더에 실행별 로그(run.log/events.jsonl/summary.json/진단 파일)가 남습니다. 문제가 생기면 최신 실행 폴더를 그대로 전달하세요.",
             foreground="#555",
             justify="center"
         ).pack(pady=(2, 12))
@@ -170,6 +226,8 @@ class PromoAuto:
         self.edge_debug_port = None
         self.results_path = APP_DIR / "post-results.json"
         self.post_results = {name: {"status": "미등록", "url": ""} for name, _ in SITES}
+        if not LINFREE_ENABLED:
+            self.post_results["린프리"] = {"status": "비활성화 (UAMI7이 대체)", "url": ""}
         try:
             saved = json.loads(self.results_path.read_text(encoding="utf-8"))
             for name in self.post_results:
@@ -181,7 +239,21 @@ class PromoAuto:
                     self.set_row(name, self._result_label(name))
         except Exception:
             pass
+        if not LINFREE_ENABLED:
+            self.post_results["린프리"] = {"status": "비활성화 (UAMI7이 대체)", "url": ""}
+            self.set_row("린프리", self._result_label("린프리"))
+
+    def _latest_log_label(self):
+        run_dir = latest_run_dir(APP_DIR)
+        if run_dir is None:
+            return f"로그 폴더: {LOGS_DIR} (아직 실행 로그 없음)"
+        return f"최신 실행 로그: {run_dir}"
+
     def write_log(self, text):
+        text = sanitize_text(text)
+        if self.run_logger is not None:
+            self.run_logger.text(text, site=self.current_site,
+                                 step=self.current_step)
         try:
             APP_DIR.mkdir(parents=True, exist_ok=True)
             with self.log_lock:
@@ -189,6 +261,27 @@ class PromoAuto:
                     f.write(f"[{datetime.now().isoformat(timespec='seconds')}] {text}\n")
         except Exception:
             pass
+
+    def log_event(self, **fields):
+        if self.run_logger is not None:
+            fields.setdefault("site", self.current_site)
+            fields.setdefault("step", self.current_step)
+            self.run_logger.event(**fields)
+
+    def site_log(self, site):
+        """Text log callable that also carries structured events."""
+        app = self
+
+        class SiteLog:
+            def __call__(self, message):
+                app.write_log(message)
+                app.set_status(f"{site}: {str(message)[:110]}")
+
+            def event(self, **fields):
+                fields.setdefault("site", site)
+                app.log_event(**fields)
+
+        return SiteLog()
 
     def set_status(self, value):
         self.root.after(0, lambda v=value: self.status.set(v))
@@ -288,9 +381,12 @@ class PromoAuto:
         if not self.browser_ready:
             messagebox.showinfo("브라우저 필요", "먼저 Edge 브라우저를 여세요.")
             return
-        names = list(self.tree.selection())
+        names = selected_posting_targets(list(self.tree.selection()))
         if not names:
-            messagebox.showinfo("사이트 선택", "Ctrl 또는 Shift를 이용해 게시할 사이트를 선택하세요.")
+            messagebox.showinfo(
+                "사이트 선택",
+                "게시할 사이트를 선택하세요. 린프리는 현재 비활성화되어 "
+                "선택해도 게시되지 않습니다(UAMI7이 대체).")
             return
         existing = [
             n for n in names
@@ -307,6 +403,9 @@ class PromoAuto:
         self.set_status("선택한 사이트 게시 준비 중...")
 
     def captcha_checkpoint(self, site, stage, url):
+        self.log_event(site=site, step="봇체크", event="manual_popup_shown",
+                       result="waiting_user", manual_popup=True, url=url,
+                       message=stage)
         event = threading.Event()
         answer = {"ok": False}
         def ask():
@@ -322,6 +421,8 @@ class PromoAuto:
         return answer["ok"]
 
     def manual_login_checkpoint(self, site, url):
+        self.log_event(site=site, step="로그인", event="manual_popup_shown",
+                       result="waiting_user", manual_popup=True, url=url)
         event = threading.Event()
         answer = {"ok": False}
         def ask():
@@ -396,7 +497,7 @@ class PromoAuto:
                 # Give automatic verification a few seconds, then try the
                 # checkbox click ourselves before asking the user.
                 auto_attempted = True
-                if try_auto_challenge_checkbox(page, log=lambda m: self.write_log(f"{name} | {m}")):
+                if try_auto_challenge_checkbox(page, log=self.site_log(name), site=name):
                     page.wait_for_timeout(3000)
                     continue
             if not prompted and deadline - time.monotonic() <= timeout_seconds - 25:
@@ -853,7 +954,8 @@ class PromoAuto:
                         page = newest
             except Exception:
                 pass
-            folder = APP_DIR / "diagnostics"
+            folder = (self.run_logger.diagnostics_dir
+                      if self.run_logger is not None else APP_DIR / "diagnostics")
             folder.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             stem = re.sub(r"[^a-zA-Z0-9가-힣_-]+", "_", site)
@@ -903,15 +1005,29 @@ class PromoAuto:
                     }))
                 };
             }""")
+            html_path = folder / f"{stamp}-{stem}.html"
+            try:
+                html_path.write_text(sanitize_html(page.content()),
+                                     encoding="utf-8")
+            except Exception:
+                html_path = None
             payload = {
                 "captured_at": datetime.now().isoformat(timespec="seconds"),
+                "run_id": self.run_logger.run_id if self.run_logger else None,
+                "app_version": APP_VERSION,
                 "site": site,
-                "error": str(error)[:500],
-                "page": details,
-                "screenshot": screenshot.name if screenshot else None
+                "step": self.current_step,
+                "error": sanitize_text(str(error))[:500],
+                "page": sanitize(details),
+                "screenshot": screenshot.name if screenshot else None,
+                "html_snapshot": html_path.name if html_path else None,
             }
             report.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            return str(report)
+            return {
+                "report": str(report),
+                "screenshot": str(screenshot) if screenshot else None,
+                "html_snapshot": str(html_path) if html_path else None,
+            }
         except Exception as exc:
             self.write_log(f"DIAGNOSTIC_CAPTURE_FAILED | {site} | {str(exc)[:180]}")
             return None
@@ -919,7 +1035,7 @@ class PromoAuto:
     def handle_dialog(self, dialog):
         try:
             # Never log an exact Linfree point balance from a dialog.
-            safe_message = re.sub(r"(포인트\s*\()?\d[\d,]*(\s*P|\))", r"\g<1>***\g<2>", str(dialog.message))
+            safe_message = sanitize_text(dialog.message)
             self.write_log(f"JAVASCRIPT_DIALOG | {dialog.type} | {safe_message[:180]}")
             if dialog.type == "prompt":
                 dialog.dismiss()
@@ -1035,28 +1151,40 @@ class PromoAuto:
                     if command_name in ("post_all", "retry_failed", "post_selected"):
                         dry_run = bool(command[-1]) if isinstance(command, tuple) and isinstance(command[-1], bool) else False
                         if command_name == "post_all":
-                            # UAMI7 is fallback-only: it enters the queue only
-                            # if Linfree turns out to be unpostable.
-                            targets = [n for n, _ in SITES if n != "UAMI7" and (self.post_results[n].get("status") == "미등록" or str(self.post_results[n].get("status", "")).startswith("실패"))]
-                            # Previous run already proved Linfree unpostable:
-                            # queue the fallback directly.
-                            if (str(self.post_results["린프리"].get("status", "")).startswith("출석 완료")
-                                    and (self.post_results["UAMI7"].get("status") == "미등록"
-                                         or str(self.post_results["UAMI7"].get("status", "")).startswith("실패"))):
-                                targets.insert(2, "UAMI7")
+                            targets = default_posting_targets(self.post_results)
                         elif command_name == "retry_failed":
-                            targets = [n for n, _ in SITES if str(self.post_results[n].get("status", "")).startswith("실패")]
+                            targets = retry_posting_targets(self.post_results)
                         else:
-                            targets = [n for n in command[1] if n in BOARD_URLS]
+                            targets = selected_posting_targets(command[1])
+                        self.run_logger = RunLogger(
+                            APP_DIR, app_version=APP_VERSION, dry_run=dry_run,
+                            command=command_name)
+                        self.current_site = None
+                        self.current_step = None
+                        self.root.after(0, lambda: self.latest_log_var.set(
+                            self._latest_log_label()))
+                        self.log_event(step="실행", event="run_started",
+                                       result="started", targets=targets,
+                                       linfree_enabled=LINFREE_ENABLED)
+                        self.write_log(
+                            f"실행 시작 | command={command_name} | dry_run={dry_run} "
+                            f"| targets={','.join(targets) or '(없음)'} "
+                            f"| 로그 폴더: {self.run_logger.run_dir}")
                         if dry_run:
                             self.write_log("드라이런 모드 · 폼 입력까지만 진행하고 제출하지 않음 "
-                                           "(린프리 출석/UAMI7 채팅은 실제로 수행)")
+                                           "(UAMI7 채팅은 실제로 수행)")
                         target_index = 0
                         while target_index < len(targets):
                             name = targets[target_index]
                             target_index += 1
                             if self.stop_event.is_set() or browser_closed.is_set() or page.is_closed():
                                 break
+                            self.current_site = name
+                            self.current_step = "접속"
+                            site_started = time.monotonic()
+                            self.log_event(site=name, step="접속",
+                                           event="site_started", result="started",
+                                           url=BOARD_URLS[name])
                             self.post_results[name] = {"status": "접속 중", "url": BOARD_URLS[name]}
                             self._save_results()
                             try:
@@ -1064,11 +1192,17 @@ class PromoAuto:
                                 page.goto(home_url, wait_until="domcontentloaded", timeout=45000)
                                 if not self.wait_for_site_ready(page, name):
                                     raise RuntimeError("사이트 보안 확인이 완료되지 않았습니다.")
+                                self.current_step = "로그인"
                                 saved_username = keyring.get_password("PromoAuto", f"{name}:username")
                                 saved_password = keyring.get_password("PromoAuto", f"{name}:password")
                                 if saved_username and saved_password:
                                     login_result = self.auto_login(page, name, home_url)
                                     self.write_log(f"{name} | AUTO_LOGIN | {login_result}")
+                                    self.log_event(
+                                        site=name, step="로그인", event="auto_login",
+                                        result=("success" if login_result == "자동 로그인 성공 확인"
+                                                else "fallback"),
+                                        url=page.url, message=login_result)
                                     if login_result != "자동 로그인 성공 확인":
                                         self.write_log(f"{name} | AUTO_LOGIN_FALLBACK | 수동 로그인 대기")
                                         if not self.manual_login_checkpoint(name, page.url):
@@ -1099,12 +1233,11 @@ class PromoAuto:
                                     self.set_status(point_message)
                                 self.post_results[name] = {"status": "등록 진행 중", "url": ""}
                                 self._save_results()
-                                def site_progress(message, site_name=name):
-                                    self.write_log(message)
-                                    self.set_status(f"{site_name}: {message[:110]}")
+                                self.current_step = "게시"
                                 publish_result = publish_one(
                                     page, name, BOARD_URLS[name], PROMO_TITLE, PROMO_BODY,
-                                    self.image_path, self.captcha_checkpoint, site_progress,
+                                    self.image_path, self.captcha_checkpoint,
+                                    self.site_log(name),
                                     account_username=keyring.get_password("PromoAuto", f"{name}:username"),
                                     cancel_event=self.stop_event,
                                     attendance_state_path=self.linfree_attendance_state_path,
@@ -1120,6 +1253,14 @@ class PromoAuto:
                                 else:
                                     result_status = "게시 성공" if image_attached else "게시 성공 (이미지 업로드 안함)"
                                 self.post_results[name] = {"status": result_status, "url": result_url}
+                                if self.run_logger is not None:
+                                    self.run_logger.site_result(
+                                        name, result_status, url=result_url,
+                                        duration_ms=int((time.monotonic() - site_started) * 1000))
+                                self.log_event(site=name, step="게시",
+                                               event="site_finished",
+                                               result=result_status, url=result_url,
+                                               duration_ms=int((time.monotonic() - site_started) * 1000))
                                 if name == "린프리" and "UAMI7" in targets[target_index:]:
                                     # Linfree posted (or dry-ran) fine: the
                                     # fallback must not run, five posts total.
@@ -1134,6 +1275,15 @@ class PromoAuto:
                                     "status": "출석 완료 · 게시 불가 (포인트 기준 미달)", "url": ""
                                 }
                                 self.write_log(f"{name} | {exc} · UAMI7 대체 게시로 전환")
+                                if self.run_logger is not None:
+                                    self.run_logger.site_result(
+                                        name, self.post_results[name]["status"],
+                                        failure_step="출석", error=exc,
+                                        duration_ms=int((time.monotonic() - site_started) * 1000))
+                                self.log_event(site=name, step="출석",
+                                               event="site_finished",
+                                               result="attendance_only_fallback",
+                                               error=exc)
                                 if command_name in ("post_all", "retry_failed") and "UAMI7" not in targets:
                                     targets.insert(target_index, "UAMI7")
                             except Exception as exc:
@@ -1145,6 +1295,18 @@ class PromoAuto:
                                 self.write_log(f"{name} 게시 처리 결과: {exc}")
                                 if diagnostic:
                                     self.write_log(f"{name} 진단 파일 저장: {diagnostic}")
+                                if self.run_logger is not None:
+                                    self.run_logger.site_result(
+                                        name, self.post_results[name]["status"],
+                                        url=BOARD_URLS[name],
+                                        failure_step=self.current_step,
+                                        error=exc, diagnostics=diagnostic or {},
+                                        duration_ms=int((time.monotonic() - site_started) * 1000))
+                                self.log_event(site=name, step=self.current_step,
+                                               event="site_failed", result="failed",
+                                               url=page.url, error=exc,
+                                               diagnostics=diagnostic or {},
+                                               duration_ms=int((time.monotonic() - site_started) * 1000))
                             self._save_results()
                         if self.stop_event.is_set() or self.closing:
                             break
@@ -1154,6 +1316,16 @@ class PromoAuto:
                         link_list = collect_successful_post_urls(self.post_results)
                         summary = link_list or "게시 성공한 링크가 없습니다. 사이트별 상태를 확인하세요."
                         self.write_log("게시 결과 링크:\n" + summary)
+                        self.log_event(step="실행", event="run_finished",
+                                       result="completed", message=summary)
+                        if self.run_logger is not None:
+                            self.run_logger.finish("completed")
+                            self.write_log(f"실행 로그 폴더: {self.run_logger.run_dir}")
+                            self.run_logger = None
+                        self.current_site = None
+                        self.current_step = None
+                        self.root.after(0, lambda: self.latest_log_var.set(
+                            self._latest_log_label()))
                         self.root.after(0, lambda msg=summary: messagebox.showinfo("게시 결과", msg))
                     elif command == "close":
                         break
@@ -1167,6 +1339,15 @@ class PromoAuto:
             self.write_log(f"ERROR | {error_text}")
             self.root.after(0, lambda msg=error_text: messagebox.showerror("실행 오류", msg))
         finally:
+            if self.run_logger is not None:
+                # Run was interrupted (browser closed / app closing / error):
+                # close the summary so the folder is still self-describing.
+                self.log_event(step="실행", event="run_finished",
+                               result="interrupted")
+                self.run_logger.finish("interrupted")
+                self.run_logger = None
+                self.current_site = None
+                self.current_step = None
             if context and not browser_closed.is_set():
                 try:
                     context.close()
@@ -1208,7 +1389,9 @@ class PromoAuto:
             self.root.destroy()
 
     def open_log_folder(self):
-        os.startfile(str(APP_DIR))
+        target = latest_run_dir(APP_DIR) or LOGS_DIR
+        target.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(target))
 
 
 def launch_main_window():

@@ -2,32 +2,40 @@
   {
     "name": "프리베네",
     "url": "https://freebene.com/etc",
-    "role": "primary"
+    "role": "primary",
+    "enabled": true
   },
   {
     "name": "프리월드",
     "url": "https://free-world.xyz/board5",
-    "role": "primary"
+    "role": "primary",
+    "enabled": true
   },
   {
     "name": "린프리",
     "url": "https://linfree.net/etc_freeserver",
-    "role": "primary"
+    "role": "primary",
+    "enabled": false,
+    "disabled_reason": "사용자 결정으로 일시 비활성화; 방문·출석·게시 모두 하지 않음. posting.LINFREE_ENABLED=True로 재활성화하면 조건부 대체 로직이 살아남"
   },
   {
     "name": "UAMI7",
     "url": "https://uami7.net/bbs/board.php?bo_table=manu5_51&sca=%EA%B8%B0%ED%83%80",
-    "role": "fallback",
-    "fallback_for": "린프리"
+    "role": "primary",
+    "enabled": true,
+    "fallback_for": "린프리",
+    "note": "린프리 비활성화 동안 그 자리를 채우는 기본 게시 사이트. 린프리 재활성화 시에는 린프리 게시 불가일 때만 대체로 동작"
   },
   {
     "name": "투데이존",
     "url": "https://todayzo.net/bbs/board.php?bo_table=etc",
-    "role": "primary"
+    "role": "primary",
+    "enabled": true
   },
   {
     "name": "오락실",
     "url": "https://oraksil.cc/bbs/board.php?bo_table=etc",
-    "role": "primary"
+    "role": "primary",
+    "enabled": true
   }
 ]
