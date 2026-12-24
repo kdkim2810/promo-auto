@@ -7,13 +7,13 @@ from unittest.mock import patch
 
 import desktop_app
 import posting
-from tests.support import (CHROMIUM, SPEED, FastTime, SiteSimulator,
+from tests.support import (BROWSER, SPEED, FastTime, SiteSimulator,
                            app_environment, make_app)
 
 HOSTS = {name: posting.urlparse(url).hostname for name, url in posting.BOARD_URLS.items()}
 
 
-@unittest.skipUnless(Path(CHROMIUM).exists(), "Chromium is not installed here")
+@unittest.skipUnless(BROWSER, "No Edge or Chromium installed here")
 class SiteSimulationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -22,7 +22,7 @@ class SiteSimulationTests(unittest.TestCase):
         cls.addClassCleanup(cls.playwright.stop)
         # Unresolvable hosts and no proxy: even browser preconnects stay local.
         cls.browser = cls.playwright.chromium.launch(
-            executable_path=CHROMIUM,
+            executable_path=BROWSER,
             args=["--no-sandbox", "--no-proxy-server",
                   "--host-resolver-rules=MAP * ~NOTFOUND"])
         cls.addClassCleanup(cls.browser.close)

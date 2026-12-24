@@ -1,4 +1,5 @@
 """Shared test doubles: a windowless app and an offline six-board simulator."""
+import os
 import queue
 import threading
 import time
@@ -10,8 +11,20 @@ from urllib.parse import parse_qs, urlparse
 import desktop_app
 import posting
 
-CHROMIUM = "/opt/pw-browsers/chromium"
-SPEED = 20
+
+
+def _find_browser():
+    """Installed Edge on Windows (the app's real browser), else local Chromium."""
+    candidates = [Path("/opt/pw-browsers/chromium")]
+    if os.name == "nt":
+        candidates = [Path(os.environ[key]) / "Microsoft/Edge/Application/msedge.exe"
+                      for key in ("PROGRAMFILES(X86)", "PROGRAMFILES") if os.environ.get(key)]
+    return next((str(path) for path in candidates if path.exists()), None)
+
+
+BROWSER = _find_browser()
+# Simulated waits run this many times faster; hosted Windows needs more slack.
+SPEED = 8 if os.name == "nt" else 20
 
 
 class FakeRoot:
