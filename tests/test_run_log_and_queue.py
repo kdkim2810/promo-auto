@@ -8,25 +8,11 @@ import run_log
 from run_log import RunLogger, latest_run_dir, prune_run_logs, sanitize, sanitize_html, sanitize_text, sanitize_url
 
 
-class LinfreeDisabledPlanTests(unittest.TestCase):
-    def test_linfree_disabled_by_default(self):
-        self.assertFalse(posting.LINFREE_ENABLED)
-        plan = posting.posting_site_plan()
-        self.assertEqual(plan, ["프리베네", "프리월드", "UAMI7", "투데이존", "오락실"])
-        self.assertNotIn("린프리", plan)
-        # Even a (hypothetically) eligible balance does not re-enable it.
-        self.assertEqual(posting.posting_site_plan(True), plan)
-
-    def test_reenabled_conditional_plan_preserved(self):
-        self.assertEqual(
-            posting.posting_site_plan(True, linfree_enabled=True),
-            ["프리베네", "프리월드", "린프리", "투데이존", "오락실"])
-        self.assertEqual(
-            posting.posting_site_plan(False, linfree_enabled=True),
-            ["프리베네", "프리월드", "UAMI7", "투데이존", "오락실"])
-        self.assertEqual(
-            posting.posting_site_plan(None, linfree_enabled=True),
-            ["프리베네", "프리월드", "린프리", "투데이존", "오락실"])
+class PrimaryPlanTests(unittest.TestCase):
+    def test_five_primary_boards_without_linfree(self):
+        self.assertEqual(posting.PRIMARY_SITES,
+                         ("프리베네", "프리월드", "UAMI7", "투데이존", "오락실"))
+        self.assertEqual(posting.FALLBACK_SITE, "린프리")
 
 
 class DesktopQueueTests(unittest.TestCase):
@@ -54,24 +40,14 @@ class DesktopQueueTests(unittest.TestCase):
             self._results(프리베네="게시 성공", UAMI7="실패: x"))
         self.assertEqual(targets, ["프리월드", "UAMI7", "투데이존", "오락실"])
 
-    def test_retry_and_selected_never_queue_disabled_linfree(self):
-        results = self._results(린프리="실패: x", UAMI7="실패: y")
-        self.assertEqual(self.app.retry_posting_targets(results), ["UAMI7"])
-        self.assertEqual(
-            self.app.selected_posting_targets(["린프리", "UAMI7"]), ["UAMI7"])
-        self.assertEqual(self.app.selected_posting_targets(["린프리"]), [])
+    def test_retry_includes_failed_and_skipped_primaries_only(self):
+        results = self._results(린프리="실패: x", UAMI7="실패: y", 프리베네="건너뜀: 간격")
+        self.assertEqual(self.app.retry_posting_targets(results), ["프리베네", "UAMI7"])
 
-    def test_reenabled_queue_keeps_conditional_logic(self):
-        targets = self.app.default_posting_targets(
-            self._results(), linfree_enabled=True)
-        self.assertEqual(targets, ["프리베네", "프리월드", "린프리", "투데이존", "오락실"])
-        targets = self.app.default_posting_targets(
-            self._results(린프리="출석 완료 · 게시 불가 (포인트 기준 미달)"),
-            linfree_enabled=True)
-        self.assertIn("UAMI7", targets)
-        self.assertEqual(
-            self.app.selected_posting_targets(["린프리"], linfree_enabled=True),
-            ["린프리"])
+    def test_linfree_can_be_selected_only_while_fallback_is_enabled(self):
+        names = ["린프리", "UAMI7"]
+        self.assertEqual(self.app.selected_posting_targets(names, fallback_enabled=True), names)
+        self.assertEqual(self.app.selected_posting_targets(names, fallback_enabled=False), ["UAMI7"])
 
 
 class SanitizeTests(unittest.TestCase):
@@ -89,6 +65,7 @@ class SanitizeTests(unittest.TestCase):
         self.assertNotIn("1,234", sanitize_text("MP(Member Point) 1,234"))
         self.assertNotIn("567", sanitize_text("포인트 잔액: 567P"))
         self.assertIn("210P", sanitize_text("포인트 기준 210P 미달"))
+        self.assertNotIn("57", sanitize_text("보유하신 포인트(57)가 모자라 글쓰기(-210)가 불가합니다"))
 
     def test_url_sensitive_query_masked_post_id_kept(self):
         url = sanitize_url(
