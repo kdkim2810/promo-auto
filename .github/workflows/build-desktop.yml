@@ -31,16 +31,18 @@ permissions:
   contents: read
 
 concurrency:
-  group: promo-auto-desktop-build-v4
-  cancel-in-progress: true
+  # PR builds never publish, so they get their own group and only replace older
+  # builds of the same PR. Publishing runs queue and are never cut off midway.
+  group: promo-auto-desktop-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-and-publish:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Read release version
@@ -138,7 +140,7 @@ jobs:
           } | ConvertTo-Json -Depth 4
           [System.IO.File]::WriteAllText((Join-Path $PWD "dist/update.json"), $manifest, [System.Text.UTF8Encoding]::new($false))
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: promo-auto-v${{ steps.version.outputs.version }}
           path: |
@@ -165,7 +167,7 @@ jobs:
             if (-not $existing.isPrerelease) { throw "Existing release is not marked as a prerelease." }
             gh release upload $tag dist/promo-auto.exe dist/update.json --repo $expectedRepo --clobber
           } else {
-            gh release create $tag --repo $expectedRepo --draft --prerelease --title "Promo Auto $tag" --notes "Promo Auto Windows ONEFILE binary and update manifest. Source remains private."
+            gh release create $tag --repo $expectedRepo --draft --prerelease --title "Promo Auto $tag" --notes "Promo Auto Windows ONEFILE binary and update manifest."
             gh release upload $tag dist/promo-auto.exe dist/update.json --repo $expectedRepo
           }
           if ($LASTEXITCODE -ne 0) { throw "Failed to upload release assets." }

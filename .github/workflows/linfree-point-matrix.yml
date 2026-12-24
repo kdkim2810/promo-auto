@@ -1,11 +1,7 @@
 name: Linfree point-read environment matrix
 
+# Linfree is disabled (posting.LINFREE_ENABLED = False), so run this only by hand.
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/linfree-point-matrix.yml"
-      - "ci/check_linfree_account.py"
   workflow_dispatch:
 
 permissions:
@@ -28,8 +24,8 @@ jobs:
       LINFREE_USERNAME: ${{ secrets.LINFREE_USERNAME }}
       LINFREE_PASSWORD: ${{ secrets.LINFREE_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install Playwright and Chromium
@@ -41,7 +37,7 @@ jobs:
         run: python ci/check_linfree_account.py
       - name: Upload point-check result
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linfree-point-check-${{ matrix.os }}
           path: linfree-account-check.json
