@@ -56,6 +56,8 @@ _TEXT_PATTERNS = (
     # threshold itself is fine to log; a member balance is not.
     (re.compile(r"(MP\s*\(Member Point\)\s*)[\d,]+", re.IGNORECASE), r"\1" + MASK),
     (re.compile(r"(포인트\s*(?:잔액|보유)?\s*[:=]?\s*)[\d,]+(\s*P)?"), r"\1" + MASK + r"\2"),
+    # Server alerts: "보유하신 포인트(50)가 없거나 모자라 글쓰기(-210)가 불가합니다".
+    (re.compile(r"(포인트\s*\(\s*)[\d,]+"), r"\1" + MASK),
     (re.compile(r"(잔액\s*[:=]?\s*)[\d,]+"), r"\1" + MASK),
     (re.compile(r"(\()\d[\d,]*(\s*P\))"), r"\1" + MASK + r"\2"),
 )

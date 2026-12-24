@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 from datetime import datetime
 from unittest.mock import patch
 
@@ -174,44 +176,37 @@ class LinfreeAttendanceTests(unittest.TestCase):
             posting._linfree_attendance(page, "", lambda message: None)
         self.assertEqual(page.visited, [])
 
-    def test_existing_210p_skips_attendance_and_cooldown(self):
-        page = FakePage()
-        logs = []
-        result = posting._linfree_prepare_for_post(page, "", logs.append)
+    def test_attendance_runs_first_whatever_the_balance(self):
+        for balance in (100, 210, 250):
+            page = FakePage()
+            page.point_text = f"로그아웃 MP(Member Point) {balance}"
+            with patch("posting._linfree_attendance", return_value=True) as attendance:
+                result = posting._linfree_prepare_for_post(page, "testuser", lambda message: None)
+            self.assertTrue(result)
+            attendance.assert_called_once()
+
+    def test_recorded_attendance_is_not_repeated_and_cooldown_is_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state.json"
+            posting._linfree_record_attendance(state, "testuser", lambda message: None)
+            self.assertNotIn("testuser", state.read_text(encoding="utf-8"))
+            page = FakePage()
+            with patch("posting.time.monotonic", side_effect=lambda: page.clock):
+                result = posting._linfree_prepare_for_post(
+                    page, "testuser", lambda message: None, state_path=state)
         self.assertFalse(result)
-        self.assertEqual(page.visited, ["https://linfree.net/"])
-        self.assertEqual(sum(page.waits), 800)
-        self.assertTrue(any("출석 및 대기 생략" in item for item in logs))
+        self.assertEqual(page.clicked, 0)
+        self.assertGreaterEqual(sum(page.waits), 70_000)
 
-    def test_existing_200p_runs_attendance_under_new_threshold(self):
+    def test_dry_run_never_attends(self):
         page = FakePage()
-        page.point_text = "로그아웃 MP(Member Point) 200"
-        logs = []
-        with patch("posting._linfree_attendance", return_value=True) as attendance:
-            result = posting._linfree_prepare_for_post(page, "testuser", logs.append)
-        self.assertTrue(result)
-        attendance.assert_called_once()
-        self.assertTrue(any("기준 210P 미달" in item for item in logs))
-        self.assertFalse(any("200P" in item for item in logs))
-
-    def test_existing_250p_skips_attendance(self):
-        page = FakePage()
-        page.point_text = "로그아웃 MP(Member Point) 250"
-        with patch("posting._linfree_attendance") as attendance:
-            result = posting._linfree_prepare_for_post(page, "", lambda message: None)
-        self.assertFalse(result)
-        attendance.assert_not_called()
-
-    def test_balance_below_200p_runs_attendance(self):
-        page = FakePage()
+        self.assertFalse(posting._linfree_prepare_for_post(
+            page, "testuser", lambda message: None, dry_run=True))
         page.point_text = "로그아웃 MP(Member Point) 100"
-        logs = []
-        with patch("posting._linfree_attendance", return_value=True) as attendance:
-            result = posting._linfree_prepare_for_post(page, "testuser", logs.append)
-        self.assertTrue(result)
-        attendance.assert_called_once()
-        self.assertTrue(any("기준 210P 미달" in item for item in logs))
-        self.assertFalse(any("100P" in item for item in logs))
+        with self.assertRaises(posting.LinfreeInsufficientPoints):
+            posting._linfree_prepare_for_post(
+                page, "testuser", lambda message: None, dry_run=True)
+        self.assertEqual(page.clicked, 0)
 
     def test_missing_image_is_reported_without_blocking_post(self):
         logs = []
