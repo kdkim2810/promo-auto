@@ -24,7 +24,9 @@ posts. Set `posting.LINFREE_FALLBACK_ENABLED = False` to stop all Linfree visits
   site rule; change `posting.POST_INTERVAL_HOURS` if it proves wrong. Times are
   kept in `post-times.json` and survive a status reset. Posts made outside the
   app are unknown to it. An explicit refusal shown by the site is also treated
-  as a skip, and its text is logged.
+  as a skip, and its text is logged. The **재작성 가능 시각** column shows when
+  Freebene can be posted to again. When Freebene is selected manually before
+  that time, the app asks whether to post anyway.
 
 UAMI7 requires three chat greeting lines per day before posting (without them
 the submit silently returns to a blank form), and the post category must be
