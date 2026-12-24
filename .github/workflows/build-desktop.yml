@@ -31,8 +31,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: promo-auto-desktop-build-v4
-  cancel-in-progress: true
+  # PR builds never publish, so they get their own group and only replace older
+  # builds of the same PR. Publishing runs queue and are never cut off midway.
+  group: promo-auto-desktop-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-and-publish:
