@@ -12,13 +12,12 @@ import urllib.request
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime
 from playwright.sync_api import sync_playwright
 import keyring
 from updater import APP_VERSION, check_for_updates
 from posting import (BOARD_URLS, PROMO_TITLE, PROMO_BODY, publish_one,
                      PRIMARY_SITES, TARGET_POST_COUNT, FALLBACK_SITE,
-                     POST_INTERVAL_HOURS, interval_remaining,
                      PostBlocked, PostIntervalNotElapsed, PostSubmissionUncertain,
                      LinfreeInsufficientPoints, ChallengeSkipped,
                      LINFREE_FALLBACK_ENABLED, LINFREE_POST_THRESHOLD, linfree_can_post,
@@ -136,39 +135,6 @@ def needs_fallback(results, fallback_enabled=None):
             and not _occupies_slot(results, FALLBACK_SITE))
 
 
-def load_post_times(path):
-    """Load {site: ISO time of the last confirmed post}; damaged files are empty."""
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
-    except (OSError, ValueError, TypeError):
-        return {}
-
-
-def save_post_time(path, site, when=None):
-    """Record a confirmed post. Kept apart from the statuses the user can reset."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    data = load_post_times(target)
-    data[site] = (when or datetime.now(timezone.utc)).isoformat(timespec="seconds")
-    temporary = target.with_suffix(".tmp")
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(temporary, target)
-
-
-def repost_availability(site, last_posted_at, now=None):
-    """Text for the "재작성 가능 시각" column; empty when the site has no record."""
-    if site not in POST_INTERVAL_HOURS or not last_posted_at:
-        return ""
-    now = now or datetime.now(timezone.utc)
-    remaining = interval_remaining(site, last_posted_at, now)
-    if remaining is None:
-        return "지금 가능"
-    minutes = -(-int(remaining.total_seconds()) // 60)
-    left = f"{minutes // 60}시간 {minutes % 60}분" if minutes >= 60 else f"{minutes}분"
-    return f"{(now + remaining).astimezone():%m-%d %H:%M} ({left} 남음)"
-
-
 class PromoAuto:
     def __init__(self, root):
         self.root = root
@@ -197,22 +163,19 @@ class PromoAuto:
         self.image_path_var = tk.StringVar(value=self.image_path or "선택된 이미지 없음")
         ttk.Label(image_frame, textvariable=self.image_path_var, anchor="w").pack(side="left", padx=10, fill="x", expand=True)
 
-        self.tree = ttk.Treeview(root, columns=("state", "next", "detail"), show="headings", height=8, selectmode="extended")
+        self.tree = ttk.Treeview(root, columns=("state", "detail"), show="headings", height=8, selectmode="extended")
         self.tree.heading("state", text="사이트")
-        self.tree.heading("next", text="재작성 가능 시각")
         self.tree.heading("detail", text="게시 결과 / URL")
         self.tree.column("state", width=150, anchor="center")
-        self.tree.column("next", width=210, anchor="center", stretch=False)
-        self.tree.column("detail", width=690)
+        self.tree.column("detail", width=900)
         self.tree.pack(fill="both", expand=True, padx=16, pady=12)
         self.tree.bind("<Double-1>", self.copy_post_url)
 
-        self.post_times_path = APP_DIR / "post-times.json"
         self.row_details = {}
         for name, _ in SITES:
             detail = self._initial_status(name)
             self.row_details[name] = detail
-            self.tree.insert("", "end", iid=name, values=(name, self._next_post_label(name), detail))
+            self.tree.insert("", "end", iid=name, values=(name, detail))
 
         buttons = ttk.Frame(root)
         buttons.pack(pady=8)
@@ -282,7 +245,6 @@ class PromoAuto:
         if not LINFREE_FALLBACK_ENABLED:
             self.post_results[FALLBACK_SITE] = {"status": self._initial_status(FALLBACK_SITE), "url": ""}
             self.set_row(FALLBACK_SITE, self._result_label(FALLBACK_SITE))
-        self.root.after(30000, self._refresh_next_post_labels)
 
     @staticmethod
     def _initial_status(name):
@@ -342,17 +304,7 @@ class PromoAuto:
 
     def set_row(self, name, detail):
         self.row_details[name] = detail
-        self.root.after(0, lambda n=name, d=detail: self.tree.item(
-            n, values=(n, self._next_post_label(n), d)))
-
-    def _next_post_label(self, name):
-        return repost_availability(name, load_post_times(self.post_times_path).get(name))
-
-    def _refresh_next_post_labels(self):
-        """Keep the remaining time current while the window stays open."""
-        for name in POST_INTERVAL_HOURS:
-            self.tree.set(name, "next", self._next_post_label(name))
-        self.root.after(30000, self._refresh_next_post_labels)
+        self.root.after(0, lambda n=name, d=detail: self.tree.item(n, values=(n, d)))
 
     def start(self):
         if self.worker_running:
@@ -462,24 +414,7 @@ class PromoAuto:
             "중복 게시 위험을 감수하고 선택 사이트에 다시 등록할까요?\n\n" + ", ".join(existing)
         ):
             return
-        dry_run = bool(self.dry_run_var.get())
-        # The interval is an estimate, so an explicit selection may override it.
-        times = load_post_times(self.post_times_path)
-        waiting = [n for n in names if interval_remaining(n, times.get(n)) is not None]
-        if not dry_run:
-            for name in list(waiting):
-                if not messagebox.askyesno(
-                    "게시 간격 확인",
-                    f"{name}: 마지막 게시 후 아직 {POST_INTERVAL_HOURS[name]}시간이 안 됐습니다.\n"
-                    f"재작성 가능 시각: {repost_availability(name, times.get(name))}\n\n"
-                    "그래도 게시할까요?\n(아니요를 누르면 이 사이트만 제외합니다.)"
-                ):
-                    names.remove(name)
-                    waiting.remove(name)
-            if not names:
-                self.set_status("게시 간격이 지나지 않아 게시하지 않았습니다.")
-                return
-        self.commands.put(("post_selected", names, waiting, dry_run))
+        self.commands.put(("post_selected", names, bool(self.dry_run_var.get())))
         self.set_status("선택한 사이트 게시 준비 중...")
 
     def captcha_checkpoint(self, site, stage, url):
@@ -605,8 +540,7 @@ class PromoAuto:
         if not messagebox.askyesno(
             "게시 상태 초기화",
             "5개 사이트의 저장된 게시 결과와 URL을 모두 초기화할까요?\n"
-            "실제 사이트에 이미 등록된 게시글은 삭제되지 않습니다.\n"
-            "게시 간격 확인용 마지막 게시 시각도 유지됩니다."
+            "실제 사이트에 이미 등록된 게시글은 삭제되지 않습니다."
         ):
             return
         self.post_results = self._empty_results()
@@ -1140,13 +1074,12 @@ class PromoAuto:
         else:
             self._save_results()
 
-    def run_posting(self, page, command_name, selected, dry_run, stopped, ignore_interval=()):
+    def run_posting(self, page, command_name, selected, dry_run, stopped):
         """Run one posting command. Returns False when it was interrupted.
 
         A full run or a retry goes through the default boards, ends as soon
         as five slots are taken, and otherwise tries Linfree once at the end.
-        A manual selection posts exactly to the selected boards, and
-        ``ignore_interval`` lists those the user chose to post to early.
+        A manual selection posts exactly to the selected boards.
         """
         if dry_run and command_name == "post_all":
             # Exercise every default board regardless of earlier real posts.
@@ -1185,7 +1118,7 @@ class PromoAuto:
             if fill_slots and occupied_slot_count(results) >= TARGET_POST_COUNT:
                 self.write_log(f"{TARGET_POST_COUNT}개 게시가 채워져 남은 사이트는 진행하지 않습니다.")
                 break
-            self._post_site(page, name, results, dry_run, name in ignore_interval)
+            self._post_site(page, name, results, dry_run)
         if stopped():
             return False
         if fill_slots and needs_fallback(results):
@@ -1274,7 +1207,7 @@ class PromoAuto:
         self.write_log(message)
         self.set_status(message)
 
-    def _post_site(self, page, name, results, dry_run, ignore_interval=False):
+    def _post_site(self, page, name, results, dry_run):
         """Post to one site and record exactly one outcome for it."""
         self.current_site = name
         started = time.monotonic()
@@ -1294,26 +1227,6 @@ class PromoAuto:
                 set_state(previous["status"], previous.get("url", ""))
             else:
                 set_state(status, url)
-
-        self.current_step = "간격"
-        last_posted = load_post_times(self.post_times_path).get(name)
-        remaining = interval_remaining(name, last_posted)
-        if remaining is not None and ignore_interval:
-            self.write_log(f"{name} | 게시 간격 미달이지만 사용자가 선택해 진행합니다.")
-            self.log_event(site=name, step="간격", event="interval_overridden",
-                           result="user_confirmed", last_posted_at=last_posted)
-        elif remaining is not None:
-            available = (datetime.now(timezone.utc) + remaining).astimezone()
-            status = (f"건너뜀: 게시 간격 {POST_INTERVAL_HOURS[name]}시간 미달 "
-                      f"({available:%m-%d %H:%M} 이후 가능)")
-            self.write_log(f"{name} | {status}")
-            self.log_event(site=name, step="간격", event="site_finished",
-                           result="skipped_interval", message=status,
-                           last_posted_at=last_posted)
-            self.run_logger.site_result(name, status, failure_step="간격", error=status,
-                                        duration_ms=elapsed())
-            not_posted(status)
-            return
 
         self.current_step = "접속"
         self.log_event(site=name, step="접속", event="site_started", result="started",
@@ -1341,10 +1254,6 @@ class PromoAuto:
                 status = "게시 성공"
                 if outcome.get("image_supported", True) and not outcome.get("image_attached"):
                     status += " (이미지 업로드 안함)"
-                try:
-                    save_post_time(self.post_times_path, name)
-                except OSError as exc:
-                    self.write_log(f"{name} | 게시 시각 저장 실패 ({type(exc).__name__}) · 다음 간격 확인이 부정확할 수 있음")
             self.run_logger.site_result(name, status, url=url, duration_ms=elapsed())
             self.log_event(site=name, step="게시", event="site_finished", result=status,
                            url=url, duration_ms=elapsed())
@@ -1485,13 +1394,11 @@ class PromoAuto:
                     command_name = command[0] if isinstance(command, tuple) else command
                     if command_name in ("post_all", "retry_failed", "post_selected"):
                         dry_run = bool(command[-1]) if isinstance(command, tuple) and isinstance(command[-1], bool) else False
-                        selected, ignore_interval = (
-                            command[1:3] if command_name == "post_selected" else (None, ()))
+                        selected = command[1] if command_name == "post_selected" else None
                         finished = self.run_posting(
                             page, command_name, selected, dry_run,
                             lambda: (self.stop_event.is_set() or browser_closed.is_set()
-                                     or page.is_closed()),
-                            ignore_interval)
+                                     or page.is_closed()))
                         if not finished:
                             break
                     elif command == "close":

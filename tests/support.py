@@ -38,7 +38,6 @@ def make_app(tmp):
     tmp = Path(tmp)
     app.root = FakeRoot()
     app.results_path = tmp / "post-results.json"
-    app.post_times_path = tmp / "post-times.json"
     app.linfree_attendance_state_path = tmp / "linfree-attendance-state.json"
     app.image_path = ""
     app.linfree_points_flag = None
@@ -86,6 +85,7 @@ class SiteSimulator:
         self.password = "correct-password"
         self.logged_in = set()
         self.captcha = {}          # host -> accepted code
+        self.silent_captcha = False  # return to the form without any message
         self.reject = {}           # host -> alert text on submit
         self.write_alert = {}      # host -> alert text instead of the form
         self.points = 300
@@ -163,6 +163,8 @@ class SiteSimulator:
         code = form.get("captcha_key", [""])[0]
         self.posts.append((host, code))
         if host in self.captcha and code != self.captcha[host]:
+            if self.silent_captcha:
+                return self._write_form(host)
             return self._html("<script>alert('자동등록방지 숫자가 틀렸습니다.');history.back()</script>")
         if host in self.reject:
             return self._html(f"<script>alert('{self.reject[host]}');history.back()</script>")

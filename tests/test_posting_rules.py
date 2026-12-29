@@ -3,7 +3,6 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import desktop_app
@@ -11,34 +10,6 @@ import posting
 from tests.support import app_environment, make_app
 
 NOW = datetime(2026, 12, 24, 3, 0, tzinfo=timezone.utc)
-
-
-class IntervalTests(unittest.TestCase):
-    def test_blocks_until_exactly_24_hours(self):
-        early = (NOW - timedelta(hours=23, minutes=59)).isoformat()
-        self.assertEqual(posting.interval_remaining("프리베네", early, NOW), timedelta(minutes=1))
-        exact = (NOW - timedelta(hours=24)).isoformat()
-        self.assertIsNone(posting.interval_remaining("프리베네", exact, NOW))
-
-    def test_other_sites_and_bad_timestamps_never_block(self):
-        self.assertIsNone(posting.interval_remaining("오락실", NOW.isoformat(), NOW))
-        future = (NOW + timedelta(hours=1)).isoformat()
-        for value in (None, "", "broken", "2026-12-24T03:00:00", future):
-            self.assertIsNone(posting.interval_remaining("프리베네", value, NOW), value)
-
-
-class RepostLabelTests(unittest.TestCase):
-    def test_label_shows_time_and_remainder(self):
-        last = (NOW - timedelta(hours=20, minutes=30)).isoformat()
-        local = (NOW + timedelta(hours=3, minutes=30)).astimezone()
-        self.assertEqual(desktop_app.repost_availability("프리베네", last, NOW),
-                         f"{local:%m-%d %H:%M} (3시간 30분 남음)")
-
-    def test_label_when_available_or_not_applicable(self):
-        old = (NOW - timedelta(hours=25)).isoformat()
-        self.assertEqual(desktop_app.repost_availability("프리베네", old, NOW), "지금 가능")
-        self.assertEqual(desktop_app.repost_availability("프리베네", None, NOW), "")
-        self.assertEqual(desktop_app.repost_availability("오락실", old, NOW), "")
 
 
 class RejectionTests(unittest.TestCase):
@@ -111,11 +82,10 @@ class RunTests(unittest.TestCase):
                 "image_attached": site != "린프리", "image_supported": site != "린프리",
                 "dry_run": dry_run}
 
-    def run_app(self, command="post_all", selected=None, dry_run=False, stopped=lambda: False,
-                ignore_interval=()):
+    def run_app(self, command="post_all", selected=None, dry_run=False, stopped=lambda: False):
         self.visited.clear()
         with patch.object(desktop_app, "publish_one", side_effect=self.publish):
-            return self.app.run_posting(StubPage(), command, selected, dry_run, stopped, ignore_interval)
+            return self.app.run_posting(StubPage(), command, selected, dry_run, stopped)
 
     def status(self, name):
         return self.app.post_results[name]["status"]
@@ -151,55 +121,14 @@ class RunTests(unittest.TestCase):
         self.assertNotIn("린프리", self.visited)
         self.assertEqual(self.status("오락실"), "확인 필요 (중복 방지)")
 
-    def test_freebene_interval_skips_visit_and_falls_back(self):
-        desktop_app.save_post_time(self.app.post_times_path, "프리베네",
-                                   datetime.now(timezone.utc) - timedelta(hours=3))
-        self.run_app()
-        self.assertNotIn("프리베네", self.visited)
-        self.assertEqual(self.visited[-1], "린프리")
-        self.assertTrue(self.status("프리베네").startswith("건너뜀: 게시 간격 24시간 미달"))
-        self.assertEqual(self.summary()["sites"]["프리베네"]["failure_step"], "간격")
-
-    def select(self, names, answer, dry_run=False):
-        """Press 선택 사이트 게시 and return the queued command, or None."""
-        self.app.tree = SimpleNamespace(selection=lambda: tuple(names))
-        self.app.dry_run_var = SimpleNamespace(get=lambda: dry_run)
-        with patch.object(desktop_app.messagebox, "askyesno", create=True,
-                          return_value=answer) as ask:
-            self.app.post_selected()
-        self.questions = [call.args[0] for call in ask.call_args_list]
-        return None if self.app.commands.empty() else self.app.commands.get()
-
-    def test_manual_selection_asks_before_posting_early(self):
-        desktop_app.save_post_time(self.app.post_times_path, "프리베네",
-                                   datetime.now(timezone.utc) - timedelta(hours=3))
-        self.assertEqual(self.select(["프리베네", "오락실"], True),
-                         ("post_selected", ["프리베네", "오락실"], ["프리베네"], False))
-        self.assertEqual(self.questions, ["게시 간격 확인"])
-        self.assertEqual(self.select(["프리베네", "오락실"], False),
-                         ("post_selected", ["오락실"], [], False))
-        self.assertIsNone(self.select(["프리베네"], False))
-        self.assertEqual(self.select(["프리베네"], False, dry_run=True)[2], ["프리베네"])
-        self.assertEqual(self.questions, [])
-
-    def test_no_interval_question_once_24_hours_passed(self):
-        desktop_app.save_post_time(self.app.post_times_path, "프리베네",
-                                   datetime.now(timezone.utc) - timedelta(hours=25))
-        self.select(["프리베네"], True)
-        self.assertEqual(self.questions, [])
-
-    def test_confirmed_early_post_visits_the_site(self):
-        early = datetime.now(timezone.utc) - timedelta(hours=3)
-        desktop_app.save_post_time(self.app.post_times_path, "프리베네", early)
-        self.run_app("post_selected", ["프리베네"], ignore_interval=["프리베네"])
-        self.assertEqual(self.visited, ["프리베네"])
-        self.assertTrue(self.app._next_post_label("프리베네").endswith("(24시간 0분 남음)"))
-
-    def test_success_time_survives_status_reset(self):
-        self.run_app()
-        self.app.post_results = self.app._empty_results()
-        self.run_app()
-        self.assertNotIn("프리베네", self.visited)
+    def test_freebene_is_posted_again_within_24_hours(self):
+        # Left behind by 1.2.47; it must no longer hold Freebene back.
+        (self.tmp / "post-times.json").write_text(json.dumps(
+            {"프리베네": datetime.now(timezone.utc).isoformat()}), encoding="utf-8")
+        for _ in range(2):
+            self.run_app()
+            self.assertEqual(self.visited, list(posting.PRIMARY_SITES))
+            self.app.post_results = self.app._empty_results()
 
     def test_skipped_code_falls_back(self):
         self.errors["프리베네"] = posting.ChallengeSkipped("code")
@@ -220,16 +149,12 @@ class RunTests(unittest.TestCase):
             self.run_app()
         self.assertNotIn("린프리", self.visited)
 
-    def test_dry_run_leaves_saved_results_and_times_alone(self):
+    def test_dry_run_leaves_saved_results__alone(self):
         self.run_app()
         before = json.dumps(self.app.post_results)
-        times = self.app.post_times_path.read_text(encoding="utf-8")
-        self.app.post_times_path.unlink()
         self.run_app(dry_run=True)
         self.assertEqual(self.visited, list(posting.PRIMARY_SITES))
         self.assertEqual(json.dumps(self.app.post_results), before)
-        self.assertFalse(self.app.post_times_path.exists())
-        self.assertTrue(times)
 
     def test_real_run_works_after_dry_run(self):
         self.run_app(dry_run=True)
