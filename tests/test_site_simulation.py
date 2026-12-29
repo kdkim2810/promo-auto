@@ -1,5 +1,6 @@
 """Real browser against simulated sites. No request leaves the process."""
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -176,7 +177,9 @@ class SiteSimulationTests(unittest.TestCase):
         self.assertIn("포인트 기준 미달", self.status("린프리"))
         self.assertEqual(self.summary["린프리"]["failure_step"], "출석")
         self.assertEqual(self.sites.posts, [])
-        self.assertNotIn("157", self.log)
+        # Run folder names carry the clock time, which can contain any digits.
+        text = re.sub(r"\d{8}-\d{6}(-[0-9a-f]{6})?", "", self.log.replace(self.tmp.name, ""))
+        self.assertNotIn("157", text)
 
     def test_full_run_replaces_blocked_freebene(self):
         self.sites.captcha["freebene.com"] = "1234"
