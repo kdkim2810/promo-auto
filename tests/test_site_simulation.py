@@ -1,5 +1,6 @@
 """Real browser against simulated sites. No request leaves the process."""
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -135,6 +136,29 @@ class SiteSimulationTests(unittest.TestCase):
         self.assertTrue(self.status("프리베네").startswith("건너뜀"), self.status("프리베네"))
         self.assertEqual([code for _, code in self.sites.posts], ["0", "1", "2"])
 
+    def test_freebene_retyped_code_succeeds(self):
+        self.sites.captcha["freebene.com"] = "1234"
+        for silent in (False, True):
+            self.sites.silent_captcha = silent
+            self.sites.posts.clear()
+            self.codes = ["0", "1234"]
+            self.run_app("프리베네")
+            self.assertTrue(self.status("프리베네").startswith("게시 성공"))
+            self.assertEqual([code for _, code in self.sites.posts], ["0", "1234"])
+            self.assertIn("보안코드 재입력", self.app.prompts[-1][1])
+            self.app.post_results = self.app._empty_results()
+
+    def test_freebene_failed_retries_are_replaced_by_linfree(self):
+        self.sites.captcha["freebene.com"] = "1234"
+        self.sites.silent_captcha = True
+        self.codes = ["0", "1", "2", "3"]
+        self.run_app()
+        self.assertEqual([code for host, code in self.sites.posts
+                          if host == "freebene.com"], ["0", "1", "2"])
+        self.assertTrue(self.status("프리베네").startswith("건너뜀"), self.status("프리베네"))
+        self.assertEqual(self.sites.published, [
+            "free-world.xyz", "uami7.net", "todayzo.net", "oraksil.cc", "linfree.net"])
+
     def test_linfree_attends_before_posting_even_with_enough_points(self):
         self.run_app("린프리")
         self.assertEqual(self.status("린프리"), "게시 성공")
@@ -153,7 +177,9 @@ class SiteSimulationTests(unittest.TestCase):
         self.assertIn("포인트 기준 미달", self.status("린프리"))
         self.assertEqual(self.summary["린프리"]["failure_step"], "출석")
         self.assertEqual(self.sites.posts, [])
-        self.assertNotIn("157", self.log)
+        # Run folder names carry the clock time, which can contain any digits.
+        text = re.sub(r"\d{8}-\d{6}(-[0-9a-f]{6})?", "", self.log.replace(self.tmp.name, ""))
+        self.assertNotIn("157", text)
 
     def test_full_run_replaces_blocked_freebene(self):
         self.sites.captcha["freebene.com"] = "1234"

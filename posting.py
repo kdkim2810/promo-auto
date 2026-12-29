@@ -38,10 +38,6 @@ LINFREE_FALLBACK_ENABLED = True
 # Boards whose post form has no image attachment.
 SITES_WITHOUT_IMAGE = ("린프리",)
 
-# Minimum hours between two posts on the same board. The Freebene value is an
-# estimate reported by the operator, not a confirmed site rule.
-POST_INTERVAL_HOURS = {"프리베네": 24}
-
 KST = timezone(timedelta(hours=9))
 LINFREE_ATTENDANCE_COOLDOWN_SECONDS = 75
 
@@ -85,26 +81,6 @@ class LinfreeInsufficientPoints(PostBlocked):
 def linfree_can_post(points):
     """True when the known balance meets the posting threshold."""
     return points is not None and points >= LINFREE_POST_THRESHOLD
-
-
-def interval_remaining(site, last_posted_at, now=None):
-    """Return the timedelta left before ``site`` may be posted to, or None.
-
-    ``last_posted_at`` is a timezone-aware ISO timestamp. Missing, damaged,
-    or future timestamps never block a post.
-    """
-    hours = POST_INTERVAL_HOURS.get(site)
-    if not hours or not last_posted_at:
-        return None
-    try:
-        last = datetime.fromisoformat(str(last_posted_at))
-        elapsed = (now or datetime.now(timezone.utc)) - last
-    except (TypeError, ValueError):
-        return None
-    if elapsed < timedelta(0):
-        return None
-    remaining = timedelta(hours=hours) - elapsed
-    return remaining if remaining > timedelta(0) else None
 
 
 _INTERVAL_REJECTION = re.compile(
@@ -2591,6 +2567,10 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
             return None
         if rejection is not None:
             raise rejection
+        if site == "프리베네" and _write_form_visible(page) and _entry_challenge(page):
+            # Back on the form with its code field: the code was mistyped.
+            code_rejected = True
+            log(f"{site}: 작성 화면이 그대로 남아 있어 보안코드 입력 오류로 판단합니다.")
         return None
 
     try:
@@ -2602,6 +2582,8 @@ def publish_one(page, site, board_url, title, body, image_path, checkpoint, log,
         for stage, force in (("등록 재시도 전 인증", False), ("인증 실패 후 수동 확인", True)):
             if result_url or not (_write_form_visible(page) and _captcha_visible(page)):
                 break
+            if site == "프리베네":
+                stage = "보안코드 재입력 (이미지를 다시 보고 입력)"
             log(f"{site}: 등록 화면 유지 및 인증 표시 감지 · {stage}")
             _step(log, "보안코드")
             _human_checkpoint(page, checkpoint, site, stage, timeout_seconds=180,

@@ -19,14 +19,9 @@ posts. Set `posting.LINFREE_FALLBACK_ENABLED = False` to stop all Linfree visits
   and is never replaced, because that could produce a sixth post.
 - Retrying failed boards follows the same five-post limit. A manual selection
   posts to exactly the selected boards, with no stand-in.
-- **Freebene interval:** Freebene is skipped, without visiting it, for 24 hours
-  after its last confirmed post. The 24 hours are an estimate, not a confirmed
-  site rule; change `posting.POST_INTERVAL_HOURS` if it proves wrong. Times are
-  kept in `post-times.json` and survive a status reset. Posts made outside the
-  app are unknown to it. An explicit refusal shown by the site is also treated
-  as a skip, and its text is logged. The **재작성 가능 시각** column shows when
-  Freebene can be posted to again. When Freebene is selected manually before
-  that time, the app asks whether to post anyway.
+- **Freebene:** there is no minimum interval between posts. When the write form
+  comes back after submitting, the security code is assumed to be mistyped: the
+  user is asked to type it again, at most twice, before Linfree stands in.
 
 UAMI7 requires three chat greeting lines per day before posting (without them
 the submit silently returns to a blank form), and the post category must be
@@ -73,7 +68,7 @@ the folder to Muse:
   page title, selectors tried/used, bot-check kind, auto attempt vs manual
   popup, error type/message/traceback)
 - `summary.json` — run outcome plus per-site status, post URL, failure
-  step (간격, 접속, 로그인, 포인트, 출석, 채팅, 글쓰기 화면, 제목/본문, 이미지,
+  step (접속, 로그인, 포인트, 출석, 채팅, 글쓰기 화면, 제목/본문, 이미지,
   보안코드, 제출, 검증), error, and diagnostic file paths
 - `diagnostics/` — on failure: screenshot, DOM summary JSON, and a
   sanitized HTML snapshot (scripts/styles removed, all form values
